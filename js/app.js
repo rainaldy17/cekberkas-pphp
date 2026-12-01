@@ -230,6 +230,10 @@
         <div class="fact"><span class="k">NPWP</span><span class="v">${esc(f.npwp || '-')}</span></div>
         <div class="fact"><span class="k">Periode</span><span class="v">${per}${f.jangka ? ` (${f.jangka} hari)` : ''}</span></div>
         <div class="fact"><span class="k">Dokumen</span><span class="v">${r.docs.length} bagian dari ${c.files.length} file</span></div>
+        ${f.nilaiAwal ? `<div class="fact"><span class="k">Nilai awal</span><span class="v">${U.rupiah(f.nilaiAwal)} → addendum ${U.rupiah(f.nilai)}</span></div>` : ''}
+        ${f.hps ? `<div class="fact"><span class="k">HPS</span><span class="v">${U.rupiah(f.hps)}</span></div>` : ''}
+        ${f.penawaran ? `<div class="fact"><span class="k">Penawaran</span><span class="v">${U.rupiah(f.penawaran)}</span></div>` : ''}
+        ${(f.pejabat || []).filter(x => x.roles.length).map(x => `<div class="fact"><span class="k">${esc(x.roles.join(' & ').replace('Pejabat Pemeriksa/Penerima Hasil Pekerjaan', 'PPHP').replace('Pejabat Pembuat Komitmen', 'PPK'))}</span><span class="v">${esc(x.name)}</span></div>`).join('')}
       </div>
     </div>`;
 

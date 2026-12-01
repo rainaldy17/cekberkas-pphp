@@ -155,7 +155,7 @@
     const key = it => U.normKey(it.uraian.join(' ')) + '|' + U.normKey(it.lokasi) + '|' + U.normKey(it.tanggal);
     const key2 = it => U.normKey(it.uraian.join(' '));
     const bmap = new Map(); base.items.forEach(it => { bmap.set(key(it), it); if (!bmap.has(key2(it))) bmap.set(key2(it), it); });
-    ctx.rincian.filter(t => t !== base).forEach(t => {
+    ctx.rincian.filter(t => t !== base && !['PENAWARAN', 'BA_NEGOSIASI', 'ADDENDUM', 'HPS'].includes(t.doc.type)).forEach(t => {
       let same = 0;
       const matched = new Set();
       t.items.forEach(it => {
@@ -182,6 +182,143 @@
       if (same === t.items.length && t.items.length === base.items.length)
         ctx.pass('Konsistensi Antar Dokumen', `Rincian ${t.doc.label} sama dengan ${base.doc.label}`, `${same} baris identik`);
     });
+  }
+
+
+  // ===================== 3b. Addendum, HPS, penawaran, pagu =====================
+  function amountsOfDoc(d) {
+    const out = [];
+    d.lines.forEach(l => { const t = flat(l.text); amountsInLine(t).forEach(a => out.push(Object.assign(a, { t }))); terbilangRupiah(t).forEach(a => out.push({ value: a.value, index: a.index, t, raw: a.phrase })); });
+    return out;
+  }
+  function labeledAmount(ctx, re, docFilter) {
+    // cari nilai Rp yang didahului label tertentu, mis. "HPS", "harga penawaran"
+    for (const d of ctx.docs) {
+      if (docFilter && !docFilter(d)) continue;
+      for (const l of d.lines) {
+        const t = flat(l.text);
+        const m = t.match(re);
+        if (!m) continue;
+        const am = amountsInLine(t.slice(m.index)).filter(a => a.value >= 100000);
+        if (am.length) return { value: am[0].value, d, t, idx: m.index };
+      }
+    }
+    return null;
+  }
+
+  function rKontrakNilai(ctx) {
+    // nilai kontrak awal bila belum ada tabel rincian
+    if (!ctx.facts.nilai) {
+      const rd = refDoc(ctx);
+      const lab = rd && labeledAmount(ctx, /(nilai|harga)\s+(kontrak|pesanan|sp|spk|pekerjaan)|jumlah\s+harga|total/i, d => d === rd);
+      if (lab) { ctx.facts.nilai = lab.value; ctx.facts.nilaiFrom = rd.label; }
+      else {
+        const counts = {};
+        ctx.docs.filter(d => !['PENAWARAN', 'BA_NEGOSIASI', 'HPS', 'ADDENDUM'].includes(d.type))
+          .forEach(d => d.lines.forEach(l => amountsInLine(flat(l.text)).forEach(a => { if (a.value >= 100000) counts[a.value] = (counts[a.value] || 0) + 1; })));
+        const best = Object.entries(counts).sort((x, y) => y[1] - x[1])[0];
+        if (best) { ctx.facts.nilai = +best[0]; ctx.facts.nilaiFrom = 'nilai yang paling sering muncul'; }
+      }
+    }
+    // --- Addendum / CCO ---
+    const adds = docsOf(ctx, 'ADDENDUM');
+    if (adds.length) {
+      const N0 = ctx.facts.nilai;
+      let NA = null;
+      const ad = adds[adds.length - 1];
+      const lab = labeledAmount(ctx, /(menjadi|setelah\s+(addendum|adendum|perubahan|amandemen)|nilai\s+(kontrak\s+)?(baru|akhir|setelah)|total\s+nilai\s+kontrak)/i, d => d === ad);
+      if (lab) NA = lab.value;
+      else {
+        const t = ctx.rincian.find(x => x.doc === ad && x.total);
+        if (t) NA = t.total;
+        else {
+          const vals = U.uniq(amountsOfDoc(ad).map(a => a.value).filter(v => v >= 1000000 && !(N0 && U.approxEq(v, N0, 1))));
+          if (vals.length === 1) NA = vals[0];
+        }
+      }
+      if (NA && N0 && !U.approxEq(NA, N0, 1)) {
+        ctx.facts.nilaiAwal = N0; ctx.facts.nilai = NA; ctx.facts.nilaiFrom = ad.label;
+        const pct = (NA - N0) / N0 * 100;
+        ctx.pass('Addendum', 'Perubahan nilai kontrak lewat addendum', `${U.rupiah(N0)} → ${U.rupiah(NA)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`);
+        if (pct > 10 + 1e-9) ctx.add('error', 'Addendum', 'Tambahan nilai addendum melebihi 10% nilai kontrak awal',
+          `Naik ${pct.toFixed(2)}% (${U.rupiah(NA - N0)}). Penambahan pekerjaan dibatasi paling tinggi 10% dari harga dalam kontrak awal.`, [ref(ad, lab ? lab.t : ad.label)]);
+      } else if (!NA) ctx.add('info', 'Addendum', 'Nilai baru di addendum tidak terbaca',
+        'Pastikan addendum menyebut "nilai kontrak menjadi Rp …". Bila addendum hanya mengubah waktu, abaikan catatan ini.', [ref(ad, ad.label)]);
+      if (!/(alasan|pertimbangan|karena|dikarenakan|berdasarkan|justifikasi)/i.test(ad.text))
+        ctx.add('info', 'Addendum', 'Alasan perubahan kontrak tidak terlihat', 'Addendum sebaiknya memuat dasar/alasan perubahan (mis. BA hasil pemeriksaan lapangan / justifikasi teknis).', [ref(ad, ad.label)]);
+    }
+
+    // --- HPS, penawaran, negosiasi, pagu ---
+    const N = ctx.facts.nilaiAwal || ctx.facts.nilai;
+    if (!N) return;
+    const hps = labeledAmount(ctx, /\b(HPS|harga perkiraan sendiri|owner.?s? estimate)\b/i);
+    const penDoc = docsOf(ctx, 'PENAWARAN')[0];
+    let pen = labeledAmount(ctx, /(harga|nilai|total)\s+penawaran/i);
+    if (!pen && penDoc) {
+      const t = ctx.rincian.find(x => x.doc === penDoc && x.total);
+      if (t) pen = { value: t.total, d: penDoc, t: 'Total penawaran ' + U.angka(t.total) };
+      else { const a = amountsOfDoc(penDoc).sort((x, y) => y.value - x.value)[0]; if (a) pen = { value: a.value, d: penDoc, t: a.t, idx: a.index }; }
+    }
+    const nego = labeledAmount(ctx, /(harga|nilai)\s+(hasil\s+)?(negosiasi|kesepakatan|terkoreksi)/i);
+    const pagu = labeledAmount(ctx, /\bpagu\b/i);
+    const cmp = (a, aName, b, bName, sev, why) => {
+      if (!a || !b) return;
+      if (a.value > b.value + 1) ctx.add(sev, 'Nilai & Perhitungan', `${aName} melebihi ${bName}`,
+        `${aName} ${U.rupiah(a.value)} > ${bName} ${U.rupiah(b.value)}. ${why}`, [a.d ? ref(a.d, a.t, a.idx) : null, b.d ? ref(b.d, b.t, b.idx) : null]);
+      else ctx.pass('Nilai & Perhitungan', `${aName} tidak melebihi ${bName}`, `${U.rupiah(a.value)} ≤ ${U.rupiah(b.value)}`);
+    };
+    const K = { value: N };
+    cmp(K, 'Nilai kontrak', hps, 'HPS', 'error', 'Nilai kontrak tidak boleh melebihi HPS.');
+    cmp(pen, 'Harga penawaran', hps, 'HPS', 'error', 'Penawaran di atas HPS seharusnya dinyatakan gugur.');
+    cmp(K, 'Nilai kontrak', pen, 'harga penawaran', 'error', 'Negosiasi hanya boleh menurunkan harga, bukan menaikkan.');
+    cmp(K, 'Nilai kontrak', pagu, 'pagu anggaran', 'error', 'Nilai kontrak tidak boleh melebihi pagu.');
+    if (nego && !U.approxEq(nego.value, N, 1)) ctx.add('error', 'Nilai & Perhitungan', 'Nilai kontrak berbeda dengan harga hasil negosiasi',
+      `Hasil negosiasi ${U.rupiah(nego.value)}, nilai kontrak ${U.rupiah(N)}.`, [ref(nego.d, nego.t, nego.idx)]);
+    if (hps) ctx.facts.hps = hps.value;
+    if (pen) ctx.facts.penawaran = pen.value;
+
+    // harga satuan kontrak vs penawaran per item
+    const base = ctx.facts.refTable;
+    const pt = penDoc && ctx.rincian.find(x => x.doc === penDoc);
+    if (base && pt) {
+      const pm = new Map(pt.items.map(it => [U.normKey(it.uraian.join(' ')), it]));
+      base.items.forEach(it => {
+        const p = pm.get(U.normKey(it.uraian.join(' ')));
+        if (!p) return;
+        it.harga.forEach((h, i) => {
+          if (h != null && p.harga[i] != null && h > p.harga[i]) ctx.add('error', 'Nilai & Perhitungan', 'Harga satuan kontrak lebih tinggi dari penawaran',
+            `"${it.uraian[i] || it.uraian[0]}": kontrak ${U.rupiah(h)}, penawaran ${U.rupiah(p.harga[i])}.`, [ref(base.doc, it.uraian.join(' '))]);
+        });
+      });
+    }
+  }
+
+  // ===================== 3c. Tabel spesifikasi vs rincian =====================
+  function rSpesifikasi(ctx) {
+    const base = ctx.facts.refTable;
+    if (!base) return;
+    let ok = 0;
+    base.doc.blocks.forEach(b => {
+      if (b.kind !== 't' || !b.rows.length) return;
+      const hdr = b.rows[0].map(c => U.normKey(c || ''));
+      const iu = hdr.findIndex(h => /URAIAN|PAKET|BARANG|ITEM|JENIS/.test(h));
+      const ih = hdr.findIndex(h => /HARGA/.test(h));
+      if (iu < 0 || ih < 0 || hdr.some(h => /^VOL|VOLUME|QTY|KUANTITAS/.test(h))) return;
+      b.rows.slice(1).forEach(r => {
+        const name = U.normKey(r[iu] || ''), price = U.parseMoney(r[ih] || '');
+        if (!name || price == null) return;
+        base.items.forEach(it => it.uraian.forEach((u, i) => {
+          const k = U.normKey(u);
+          if (!(k.startsWith(name) || name.startsWith(k))) return;
+          const h = it.harga[i] != null ? it.harga[i] : null;
+          if (h == null) return;
+          if (!U.approxEq(h, price, 0)) ctx.add('error', 'Konsistensi Antar Dokumen', 'Harga di tabel spesifikasi berbeda dengan rincian',
+            `"${U.norm(r[iu])}": spesifikasi ${U.rupiah(price)}, rincian ${U.rupiah(h)}.`, [ref(base.doc, U.norm(r[iu]) + ' ' + U.angka(price))]);
+          else ok++;
+        }));
+      });
+    });
+    if (ok) ctx.pass('Konsistensi Antar Dokumen', 'Harga tabel spesifikasi sama dengan rincian', `${ok} harga dicocokkan`);
   }
 
   // ===================== 4. Nilai uang konsisten =====================
@@ -225,8 +362,13 @@
     }
     const N = ctx.facts.nilai;
     if (!N) return;
+    const N0 = ctx.facts.nilaiAwal; // nilai sebelum addendum
+    const add = ctx.docs.find(x => x.type === 'ADDENDUM');
+    const SKIP = ['PENAWARAN', 'BA_NEGOSIASI', 'HPS', 'ADDENDUM'];
+    const AFTER = ['BAPHP', 'BAST', 'BAP', 'KUITANSI', 'INVOICE', 'PERMOHONAN', 'RESUME'];
     const okDocs = new Set();
     ctx.docs.forEach(d => d.lines.forEach(l => {
+      if (SKIP.includes(d.type)) return;
       if (ctx.rincianRows.has(d.idx + ':' + l.block + ':' + l.row)) return;
       const t = flat(l.text);
       const seen = new Set();
@@ -236,8 +378,14 @@
         if (U.approxEq(v, N, 1)) { okDocs.add(d.label); return; }
         const around = t.slice(Math.max(0, idx - 70), idx);
         if (EXCL_CTX.test(around)) return;
+        if (N0 && U.approxEq(v, N0, 1)) {
+          if (AFTER.includes(d.type) && !(add && add.date && d.date && d.date < add.date))
+            ctx.add('error', 'Addendum', `${d.label} masih memakai nilai sebelum addendum`,
+              `Tertulis ${U.rupiah(v)}, padahal nilai setelah addendum ${U.rupiah(N)}.`, [ref(d, t, idx)]);
+          return;
+        }
         const sev = v > N ? 'error' : 'warn';
-        ctx.add(sev, 'Nilai & Perhitungan', `Nilai ${U.rupiah(v)} berbeda dengan nilai pesanan/kontrak ${U.rupiah(N)}`,
+        ctx.add(sev, 'Nilai & Perhitungan', `Nilai ${U.rupiah(v)} berbeda dengan nilai ${N0 ? 'kontrak setelah addendum' : 'pesanan/kontrak'} ${U.rupiah(N)}`,
           `${how} di ${d.label}. Nilai acuan diambil dari ${ctx.facts.nilaiFrom}.` + (v > N ? ' Nilai ini MELEBIHI nilai kontrak.' : ' Pastikan bukan pembayaran sebagian/termin.'),
           [ref(d, t, idx)]);
       };
@@ -406,22 +554,24 @@
 
   // ===================== 8. Jangka waktu, periode, keterlambatan =====================
   function rWaktu(ctx) {
-    const jangka = [], periods = [];
+    const jangka = [], periods = [], addJ = [], addP = [];
     let penyelesaian = null, batas = null;
     ctx.docs.forEach(d => d.lines.forEach(l => {
       const t = flat(l.text);
+      const isAdd = d.type === 'ADDENDUM';
+      const jangka_ = isAdd ? addJ : jangka, periods_ = isAdd ? addP : periods;
       let m;
       const rj = /(\d{1,3})\s*\(\s*([A-Za-z\s]+?)\s*\)\s*hari\s*(kalender|kerja)?/gi;
       while ((m = rj.exec(t))) {
         if (/rangkap/i.test(t.slice(Math.max(0, m.index - 12), m.index))) continue;
-        jangka.push({ n: +m[1], kerja: /kerja/i.test(m[3] || ''), d, t, idx: m.index });
+        jangka_.push({ n: +m[1], kerja: /kerja/i.test(m[3] || ''), d, t, idx: m.index });
       }
       const rp = new RegExp('(\\d{1,2})\\s*(?:' + MONTHS_RE + ')?\\s*(\\d{4})?\\s*(?:s\\.?\\s*\\/?\\s*d\\.?|sampai(?:\\s+dengan)?|hingga|sd)\\s*(\\d{1,2})\\s+' + MONTHS_RE + '\\s+(\\d{4})', 'gi');
       while ((m = rp.exec(t))) {
         const endM = U.monthNum(m[5]), endY = +m[6];
         const startM = m[2] ? U.monthNum(m[2]) : endM, startY = m[3] ? +m[3] : endY;
         const s = U.mkDate(startY, startM, +m[1]), e = U.mkDate(endY, endM, +m[4]);
-        if (s && e && e >= s) periods.push({ s, e, d, t, idx: m.index });
+        if (s && e && e >= s) periods_.push({ s, e, d, t, idx: m.index });
       }
       const pm = t.match(new RegExp('tanggal\\s+penyelesaian(?:\\s+pekerjaan)?\\s*:?\\s*(\\d{1,2})\\s+' + MONTHS_RE + '\\s+(\\d{4})', 'i'));
       if (pm && !penyelesaian) penyelesaian = { date: U.mkDate(+pm[3], U.monthNum(pm[2]), +pm[1]), d, t };
@@ -460,8 +610,27 @@
       } else ctx.pass('Tanggal & Waktu', `Jangka waktu ${J.n} hari sesuai periode`, `${U.fmtDate(P.s)} s.d ${U.fmtDate(P.e)}`);
     }
 
+    // addendum waktu
+    let PA = null;
+    if (addP.length) {
+      PA = addP[addP.length - 1];
+      ctx.facts.periodeAddendum = { s: PA.s, e: PA.e };
+      const JA = addJ.length ? addJ[addJ.length - 1] : null;
+      if (JA) {
+        const days = U.daysBetween(PA.s, PA.e) + 1;
+        if (!JA.kerja && days !== JA.n) ctx.add('error', 'Addendum', 'Jangka waktu addendum tidak sama dengan periodenya',
+          `Tertulis ${JA.n} hari, padahal ${U.fmtDate(PA.s)} s.d ${U.fmtDate(PA.e)} = ${days} hari kalender.`, [ref(JA.d, JA.t, JA.idx)]);
+      }
+      if (P && PA.e > P.e) ctx.pass('Addendum', 'Perpanjangan waktu lewat addendum', `${U.fmtDate(P.e)} → ${U.fmtDate(PA.e)} (+${U.daysBetween(P.e, PA.e)} hari)`);
+      const ad = ctx.docs.find(x => x.type === 'ADDENDUM' && x.date);
+      if (ad && P && ad.date > P.e) ctx.add('error', 'Addendum', 'Addendum dibuat setelah masa kontrak berakhir',
+        `Addendum bertanggal ${U.fmtDate(ad.date)}, sedangkan kontrak awal berakhir ${U.fmtDate(P.e)}. Perubahan kontrak harus disepakati selama kontrak masih berlaku.`, [ref(ad, ad.label + ' ' + U.fmtDate(ad.date))]);
+    }
+    const PP = PA || P; // periode yang berlaku
+
     // tanggal rincian di luar periode / hari libur
-    if (P) {
+    if (PP) {
+      const P = PP;
       ctx.rincian.forEach(t => t.items.forEach(it => {
         const dd = it.tanggal && U.parseDate(it.tanggal.replace(/\s*\/\s*/g, ' '));
         if (!dd) return;
@@ -470,10 +639,10 @@
       }));
     }
 
-    const deadline = P ? P.e : null;
+    const deadline = PP ? PP.e : null;
     if (batas && deadline && batas.date.getTime() !== deadline.getTime()) {
       ctx.add('warn', 'Tanggal & Waktu', 'Batas waktu penyelesaian berbeda dengan akhir periode',
-        `Batas waktu tertulis ${U.fmtDate(batas.date)}, sedangkan periode pelaksanaan berakhir ${U.fmtDate(deadline)}.`, [ref(batas.d, batas.t), ref(P.d, P.t, P.idx)]);
+        `Batas waktu tertulis ${U.fmtDate(batas.date)}, sedangkan periode pelaksanaan berakhir ${U.fmtDate(deadline)}.`, [ref(batas.d, batas.t), ref(PP.d, PP.t, PP.idx)]);
     }
     if (penyelesaian && deadline && penyelesaian.date > deadline) {
       const late = U.daysBetween(deadline, penyelesaian.date);
@@ -484,7 +653,7 @@
       ctx.add('warn', 'Tanggal & Waktu', `Pekerjaan selesai ${late} hari setelah batas waktu`,
         `Tanggal penyelesaian ${U.fmtDate(penyelesaian.date)}, periode berakhir ${U.fmtDate(deadline)}.` +
         (denda ? ` Bila memang terlambat, denda ${permil}/1000 × ${U.rupiah(N)} × ${late} hari ≈ ${U.rupiah(denda)} (hitung dari nilai sebelum PPN). Periksa apakah denda sudah diperhitungkan di BA Pembayaran.` : ''),
-        [ref(penyelesaian.d, penyelesaian.t), ref(P.d, P.t, P.idx)]);
+        [ref(penyelesaian.d, penyelesaian.t), ref(PP.d, PP.t, PP.idx)]);
     } else if (penyelesaian && deadline) ctx.pass('Tanggal & Waktu', 'Penyelesaian pekerjaan tepat waktu', U.fmtDate(penyelesaian.date));
   }
 
@@ -524,7 +693,8 @@
         if (!name) continue;
         const key = nameKey(name);
         if (!key) continue;
-        (persons[key] = persons[key] || { key, names: new Set(), nips: {} });
+        (persons[key] = persons[key] || { key, names: new Set(), nips: {}, occ: [] });
+        persons[key].occ.push({ d, li, nameIdx: before.lastIndexOf(name.split(/\s+/)[0]), nipIdx: m.index, nipEnd: m.index + m[0].length, nip });
         persons[key].names.add(U.norm(name).replace(/\s+,/g, ','));
         (persons[key].nips[nip] = persons[key].nips[nip] || []).push(ref(d, t, m.index));
       }
@@ -563,6 +733,83 @@
     else if (/^\s*hj\.?\s/i.test(name) && g === '1') out.push({ sev: 'warn', msg: 'Gelar "Hj." (perempuan) tetapi kode jenis kelamin NIP = 1 (laki-laki).' });
     else if (/^\s*h\.\s/i.test(name) && g === '2') out.push({ sev: 'warn', msg: 'Gelar "H." (laki-laki) tetapi kode jenis kelamin NIP = 2 (perempuan).' });
     return out;
+  }
+
+
+  // ===================== 9b. Pejabat penanda tangan =====================
+  const ROLES = [
+    { id: 'KPA', name: 'Kuasa Pengguna Anggaran', re: /kuasa\s+pengguna\s+anggaran|\bKPA\b/gi },
+    { id: 'PA', name: 'Pengguna Anggaran', re: /(?<!kuasa\s)pengguna\s+anggaran/gi },
+    { id: 'PPK', name: 'Pejabat Pembuat Komitmen', re: /pejabat\s+pembuat\s+komitmen|\bPPK\b/gi },
+    { id: 'PPTK', name: 'PPTK', re: /pejabat\s+pelaksana\s+teknis\s+kegiatan|\bPPTK\b/gi },
+    { id: 'PPHP', name: 'Pejabat Pemeriksa/Penerima Hasil Pekerjaan', re: /(pejabat\s+)?(pemeriksa\s*\/?\s*)?(penerima|pemeriksa)\s+hasil\s+pekerjaan|\bP[Jj]?PHP\b/gi },
+    { id: 'PP', name: 'Pejabat Pengadaan', re: /pejabat\s+pengadaan/gi },
+    { id: 'BEND', name: 'Bendahara', re: /bendahara(\s+pengeluaran)?/gi },
+  ];
+  function rolesIn(text) {
+    const out = [];
+    ROLES.forEach(r => { r.re.lastIndex = 0; let m; while ((m = r.re.exec(text))) out.push({ id: r.id, start: m.index, end: m.index + m[0].length }); });
+    // buang yang tumpang tindih (mis. "pemeriksa/penerima hasil pekerjaan" vs "penerima hasil pekerjaan")
+    return out.sort((a, b) => a.start - b.start || b.end - a.end).filter((x, i, arr) => !arr.some((y, j) => j !== i && y.start <= x.start && y.end >= x.end && (y.end - y.start) > (x.end - x.start)));
+  }
+  function roleOf(o) {
+    const lines = o.d.lines, t = lines[o.li].text;
+    const pos = o.nameIdx >= 0 ? o.nameIdx : o.nipIdx;
+    // 1) dalam sel tabel yang sama
+    const a = t.lastIndexOf(' | ', pos), b = t.indexOf(' | ', o.nipEnd);
+    const cs = a < 0 ? 0 : a + 3, ce = b < 0 ? t.length : b;
+    const cell = rolesIn(t.slice(cs, ce)).map(r => ({ id: r.id, dist: r.end + cs <= pos ? pos - (r.end + cs) : r.start + cs >= o.nipEnd ? r.start + cs - o.nipEnd : 1e9 }));
+    const best = cell.filter(x => x.dist < 1e9).sort((x, y) => x.dist - y.dist)[0];
+    if (best) return best.id;
+    // 2) baris di atas (blok tanda tangan), 3) baris di bawah
+    for (let k = o.li - 1; k >= Math.max(0, o.li - 3); k--) { const r = rolesIn(lines[k].text); if (r.length) return r[r.length - 1].id; }
+    for (let k = o.li + 1; k <= Math.min(lines.length - 1, o.li + 3); k++) { const r = rolesIn(lines[k].text); if (r.length) return r[0].id; }
+    return null;
+  }
+  const RNAME = Object.fromEntries(ROLES.map(r => [r.id, r.name]));
+
+  function rPejabat(ctx) {
+    const byRole = {};
+    const list = [];
+    ctx.persons.forEach(p => {
+      p.roles = {};
+      p.occ.forEach(o => { const r = roleOf(o); if (r) (p.roles[r] = p.roles[r] || []).push(ref(o.d, o.d.lines[o.li].text, o.nipIdx)); });
+      const name = Array.from(p.names)[0];
+      const rk = Object.keys(p.roles);
+      rk.forEach(r => (byRole[r] = byRole[r] || []).push(p));
+      list.push({ name, nip: Object.keys(p.nips)[0], roles: rk.map(r => RNAME[r]) });
+      // satu orang, beberapa jabatan
+      const ALLOWED = [['PA', 'PPK'], ['KPA', 'PPK'], ['PA', 'KPA'], ['PA', 'PPTK'], ['KPA', 'PPTK']];
+      for (let i = 0; i < rk.length; i++) for (let j = i + 1; j < rk.length; j++) {
+        const pair = [rk[i], rk[j]];
+        if (ALLOWED.some(x => x.includes(pair[0]) && x.includes(pair[1]))) continue;
+        const conflict = pair.includes('PPHP') && pair.some(x => ['PPK', 'PP', 'BEND', 'PPTK'].includes(x));
+        ctx.add(conflict ? 'warn' : 'warn', 'Pejabat', `${name} disebut dengan jabatan berbeda`,
+          `Sebagai ${RNAME[pair[0]]} (${U.uniq(p.roles[pair[0]].map(r => r.doc)).join(', ')}) dan ${RNAME[pair[1]]} (${U.uniq(p.roles[pair[1]].map(r => r.doc)).join(', ')}).` +
+          (conflict ? ' Pemeriksa hasil pekerjaan sebaiknya tidak merangkap pejabat yang membuat/mengelola kontrak atau pembayaran (pemisahan tugas).' : ' Pastikan sesuai SK penunjukan.'),
+          [p.roles[pair[0]][0], p.roles[pair[1]][0]]);
+      }
+    });
+    // satu jabatan, beberapa orang
+    Object.keys(byRole).forEach(r => {
+      const ps = byRole[r];
+      if (ps.length > 1 && r !== 'BEND') ctx.add('warn', 'Pejabat', `${RNAME[r]} ditulis dengan nama berbeda`,
+        ps.map(p => `${Array.from(p.names)[0]} (${U.uniq(p.roles[r].map(x => x.doc)).join(', ')})`).join(' vs ') + '. Dalam satu paket biasanya hanya satu orang per jabatan.',
+        ps.map(p => p.roles[r][0]));
+    });
+    // dokumen kontrak/SP ditandatangani pejabat yang berwenang
+    docsOf(ctx, 'SP', 'SPK', 'KONTRAK', 'ADDENDUM').forEach(d => {
+      const has = ctx.persons.some(p => ['PA', 'KPA', 'PPK'].some(r => (p.roles[r] || []).some(x => x.doc === d.label)));
+      const any = ctx.persons.some(p => Object.values(p.roles).some(rs => rs.some(x => x.doc === d.label)));
+      if (any && !has) ctx.add('warn', 'Pejabat', `${d.label} tidak ditandatangani PA/KPA/PPK`, 'Surat pesanan/kontrak/addendum ditandatangani oleh pejabat yang berwenang mengikat kontrak (PPK, atau PA/KPA bila tidak ada PPK).', [ref(d, d.label)]);
+    });
+    // PPHP di dokumen vs identitas di Pengaturan
+    const me = ctx.settings.nama && nameKey(ctx.settings.nama);
+    if (me && byRole.PPHP && !byRole.PPHP.some(p => p.key === me))
+      ctx.add('info', 'Pejabat', 'Nama PPHP di dokumen berbeda dengan identitas Anda', `Di dokumen: ${byRole.PPHP.map(p => Array.from(p.names)[0]).join(', ')}; di Pengaturan: ${ctx.settings.nama}.`);
+    const assigned = list.filter(x => x.roles.length);
+    ctx.facts.pejabat = list;
+    if (assigned.length) ctx.pass('Pejabat', 'Pejabat yang dikenali', assigned.map(x => `${x.name} — ${x.roles.join(' & ')}`).join('; '));
   }
 
   // ===================== 10. NPWP, penyedia, rekening =====================
@@ -909,7 +1156,7 @@
   }
 
   // ===================== Jalankan =====================
-  const RULES = [rKelengkapan, rRincian, rRincianCompare, rNilai, rAngkaTerbilang, rHariTanggal, rTanggalDokumen, rWaktu, rNip, rPenyedia, rNomor, rPembayaran, rPajak, rSsh, rKhusus, rPenulisan];
+  const RULES = [rKelengkapan, rRincian, rKontrakNilai, rRincianCompare, rSpesifikasi, rNilai, rAngkaTerbilang, rHariTanggal, rTanggalDokumen, rWaktu, rNip, rPejabat, rPenyedia, rNomor, rPembayaran, rPajak, rSsh, rKhusus, rPenulisan];
 
   function analyze(docs, category, settings) {
     const ctx = makeCtx(docs, category, settings);

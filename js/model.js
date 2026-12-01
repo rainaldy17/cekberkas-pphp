@@ -5,11 +5,13 @@
 
   // ---------- Jenis dokumen (dikenali dari judul) ----------
   const DOC_TYPES = [
+    { id: 'ADDENDUM', name: 'Addendum / Perubahan Kontrak', re: /^(ADDENDUM|ADENDUM|AMANDEMEN|PERUBAHAN KONTRAK|SURAT PERJANJIAN PERUBAHAN|CONTRACT CHANGE ORDER|CCO)\b/ },
     { id: 'SP', name: 'Surat Pesanan', re: /^SURAT PESANAN\b/ },
     { id: 'SPK', name: 'Surat Perintah Kerja (SPK)', re: /^SURAT PERINTAH KERJA\b|^SPK\b/ },
     { id: 'SPMK', name: 'Surat Perintah Mulai Kerja', re: /^SURAT PERINTAH MULAI KERJA\b|^SPMK\b/ },
     { id: 'KONTRAK', name: 'Surat Perjanjian / Kontrak', re: /^(SURAT PERJANJIAN|PERJANJIAN KERJA|KONTRAK)\b/ },
     { id: 'PENAWARAN', name: 'Surat Penawaran', re: /^SURAT PENAWARAN\b|^PENAWARAN HARGA\b/ },
+    { id: 'HPS', name: 'Harga Perkiraan Sendiri (HPS)', re: /^(HARGA PERKIRAAN SENDIRI|HPS)\b/ },
     { id: 'BAKP', name: 'BA Kemajuan / Prestasi Pekerjaan', re: /^BERITA ACARA (KEMAJUAN|PRESTASI|PROGRES)/ },
     { id: 'BAPHP', name: 'BA Pemeriksaan / Penyelesaian Hasil Pekerjaan', re: /^BERITA ACARA (PEMERIKSAAN|PENYELESAIAN|HASIL PEMERIKSAAN|PENERIMAAN HASIL)/ },
     { id: 'BAST', name: 'BA Serah Terima', re: /^BERITA ACARA SERAH TERIMA\b|^BAST\b/ },
@@ -158,7 +160,7 @@
   }
 
   function shortName(type) {
-    return ({ SP: 'Surat Pesanan', SPK: 'SPK', SPMK: 'SPMK', KONTRAK: 'Kontrak', PENAWARAN: 'Penawaran', BAKP: 'BA Kemajuan',
+    return ({ ADDENDUM: 'Addendum', HPS: 'HPS', SP: 'Surat Pesanan', SPK: 'SPK', SPMK: 'SPMK', KONTRAK: 'Kontrak', PENAWARAN: 'Penawaran', BAKP: 'BA Kemajuan',
       BAPHP: 'BA Pemeriksaan/Penyelesaian', BAST: 'BAST', BAP: 'BA Pembayaran', PERMOHONAN: 'Permohonan Pembayaran',
       KUITANSI: 'Kuitansi', FAKTUR_PAJAK: 'Faktur Pajak', INVOICE: 'Invoice/Nota', SURAT_JALAN: 'Surat Jalan',
       DAFTAR_HADIR: 'Daftar Hadir', DOKUMENTASI: 'Dokumentasi', LAPORAN: 'Laporan', RESUME: 'Resume',

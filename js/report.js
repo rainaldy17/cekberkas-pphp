@@ -21,9 +21,14 @@
       ['NPWP', f.npwp || '-'],
       ['Nilai pesanan/kontrak', f.nilai ? U.rupiah(f.nilai) + ' (' + U.cap(U.terbilang(f.nilai)) + ' Rupiah)' : '-'],
       ['Periode pelaksanaan', per + (f.jangka ? ` — ${f.jangka} hari` : '')],
+    ].concat(f.nilaiAwal ? [['Nilai setelah addendum', U.rupiah(f.nilai) + ' (awal ' + U.rupiah(f.nilaiAwal) + ')']] : [])
+     .concat(f.hps ? [['HPS', U.rupiah(f.hps)]] : [])
+     .concat(f.penawaran ? [['Harga penawaran', U.rupiah(f.penawaran)]] : [])
+     .concat((f.pejabat || []).filter(x => x.roles.length).map(x => [x.roles.join(' & '), x.name + (x.nip ? ' (NIP ' + x.nip + ')' : '')]))
+     .concat([
       ['Dokumen diperiksa', r.docs.map(d => d.label).join(', ')],
       ['Tanggal pemeriksaan', U.fmtDate(toDate(rec.date))],
-    ];
+    ]);
     const findings = r.findings.filter(x => x.sev !== 'info' || rec.includeInfo !== false);
     const cnt = s => r.findings.filter(x => x.sev === s).length;
     const st = rec.state || {};
