@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>CekBerkas PPHP</title>
+  <meta name="description" content="Pemeriksa kesesuaian dokumen administrasi hasil pekerjaan untuk PPHP. Semua diproses di perangkat Anda.">
+  <meta name="theme-color" content="#0f5c4d">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="" width="30" height="30">
+      <div>
+        <div class="brand-name">CekBerkas PPHP</div>
+        <div class="brand-sub">Pemeriksa dokumen hasil pekerjaan</div>
+      </div>
+    </div>
+    <button id="installBtn" class="btn btn-ghost btn-sm" hidden>Pasang aplikasi</button>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-view="periksa" role="tab">Periksa</button>
+    <button class="tab" data-view="riwayat" role="tab">Riwayat</button>
+    <button class="tab" data-view="pengaturan" role="tab">Pengaturan</button>
+    <button class="tab" data-view="panduan" role="tab">Panduan</button>
+  </nav>
+
+  <main>
+    <!-- ================= PERIKSA ================= -->
+    <section id="view-periksa" class="view active">
+      <div class="card">
+        <h2>1. Masukkan berkas</h2>
+        <p class="muted">Satu file berisi semua dokumen, atau beberapa file terpisah (Word, PDF, foto). Semua dokumen dalam satu paket akan dicocokkan satu sama lain.</p>
+        <label id="dropzone" class="dropzone" tabindex="0">
+          <input id="fileInput" type="file" multiple accept=".docx,.pdf,.txt,image/*" hidden>
+          <span class="dz-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="34" height="34"><path fill="currentColor" d="M19 15v4H5v-4H3v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4h-2ZM11 5.83V16h2V5.83l3.59 3.58L18 8l-6-6-6 6 1.41 1.41L11 5.83Z"/></svg>
+          </span>
+          <span class="dz-main">Pilih file atau seret ke sini</span>
+          <span class="dz-sub">.docx · .pdf · .jpg/.png · bisa banyak sekaligus</span>
+        </label>
+        <div class="row gap">
+          <label class="btn btn-secondary">
+            <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+            📷 Foto dokumen
+          </label>
+          <button id="clearBtn" class="btn btn-ghost" hidden>Hapus semua</button>
+        </div>
+        <ul id="fileList" class="file-list"></ul>
+        <div class="field">
+          <label for="paketName">Nama paket / pekerjaan <span class="muted">(opsional)</span></label>
+          <input id="paketName" type="text" placeholder="mis. Makan Minum Monev Sarpras Desa Tim I">
+        </div>
+        <div class="field">
+          <label for="catSelect">Jenis belanja</label>
+          <select id="catSelect"><option value="auto">Deteksi otomatis</option></select>
+        </div>
+        <button id="runBtn" class="btn btn-primary btn-block" disabled>Periksa berkas</button>
+        <div id="progress" class="progress" hidden><div class="spinner"></div><span id="progressText">Memproses…</span></div>
+      </div>
+
+      <div id="results"></div>
+    </section>
+
+    <!-- ================= RIWAYAT ================= -->
+    <section id="view-riwayat" class="view">
+      <div class="card">
+        <div class="row between">
+          <h2>Riwayat pemeriksaan</h2>
+          <div class="row gap-sm">
+            <button id="exportHist" class="btn btn-ghost btn-sm">Cadangkan</button>
+            <label class="btn btn-ghost btn-sm"><input id="importHist" type="file" accept=".json" hidden>Pulihkan</label>
+          </div>
+        </div>
+        <p class="muted">Tersimpan di perangkat ini saja. Gunakan "Cadangkan" untuk memindahkan ke perangkat lain.</p>
+        <div id="histList"></div>
+      </div>
+    </section>
+
+    <!-- ================= PENGATURAN ================= -->
+    <section id="view-pengaturan" class="view">
+      <div class="card">
+        <h2>Identitas pemeriksa</h2>
+        <p class="muted">Dipakai di laporan hasil pemeriksaan.</p>
+        <div class="grid2">
+          <div class="field"><label for="setNama">Nama</label><input id="setNama" type="text"></div>
+          <div class="field"><label for="setNip">NIP</label><input id="setNip" type="text" inputmode="numeric"></div>
+          <div class="field"><label for="setJabatan">Jabatan</label><input id="setJabatan" type="text" placeholder="Pejabat Pemeriksa Hasil Pekerjaan"></div>
+          <div class="field"><label for="setInstansi">Instansi</label><input id="setInstansi" type="text"></div>
+          <div class="field"><label for="setKota">Tempat (kota) tanda tangan</label><input id="setKota" type="text" placeholder="mis. Tigaraksa"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Pajak, denda & materai</h2>
+        <p class="muted">Nilai bawaan mengikuti ketentuan umum yang berlaku; sesuaikan bila ada perubahan aturan.</p>
+        <div class="grid3">
+          <div class="field"><label for="setPpn">Tarif PPN (%)</label><input id="setPpn" type="number" step="0.01"></div>
+          <div class="field"><label for="setPph22">PPh 22 (%)</label><input id="setPph22" type="number" step="0.01"></div>
+          <div class="field"><label for="setPph23">PPh 23 (%)</label><input id="setPph23" type="number" step="0.01"></div>
+          <div class="field"><label for="setPbjt">PBJT mamin/hotel (%)</label><input id="setPbjt" type="number" step="0.01"></div>
+          <div class="field"><label for="setDenda">Denda per hari (‰)</label><input id="setDenda" type="number" step="0.1"></div>
+          <div class="field"><label for="setMaterai">Batas wajib materai (Rp)</label><input id="setMaterai" type="number" step="1000"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Standar harga (SSH)</h2>
+        <p class="muted">Isi batas harga satuan sesuai Standar Harga Satuan daerah Anda. Item yang uraiannya memuat kata kunci akan dicek tidak melebihi batas.</p>
+        <table class="ssh-table">
+          <thead><tr><th>Kata kunci uraian</th><th>Batas harga (Rp)</th><th>Satuan</th><th></th></tr></thead>
+          <tbody id="sshBody"></tbody>
+        </table>
+        <button id="sshAdd" class="btn btn-ghost btn-sm">+ Tambah baris</button>
+      </div>
+      <div class="row gap">
+        <button id="saveSettings" class="btn btn-primary">Simpan pengaturan</button>
+        <button id="resetSettings" class="btn btn-ghost">Kembalikan bawaan</button>
+      </div>
+    </section>
+
+    <!-- ================= PANDUAN ================= -->
+    <section id="view-panduan" class="view">
+      <div class="card prose">
+        <h2>Cara pakai</h2>
+        <ol>
+          <li>Masukkan berkas paket pekerjaan: Surat Pesanan/SPK/Kontrak, BA Pemeriksaan, BAST, BA Pembayaran, Kuitansi, Resume, dst. Boleh satu file Word berisi semuanya, atau file terpisah.</li>
+          <li>Tekan <b>Periksa berkas</b>. Aplikasi mengenali tiap dokumen dari judulnya, lalu mencocokkan isinya.</li>
+          <li>Baca temuan: <span class="pill pill-error">Salah</span> harus diperbaiki, <span class="pill pill-warn">Perlu dicek</span> perlu Anda pastikan, <span class="pill pill-info">Catatan</span> sekadar pengingat.</li>
+          <li>Centang daftar periksa manual (tanda tangan, stempel, materai, fisik barang) — hal yang tidak bisa dibaca komputer.</li>
+          <li>Simpan ke riwayat, cetak/PDF, atau unduh laporan Word.</li>
+        </ol>
+        <h3>Yang diperiksa otomatis</h3>
+        <ul>
+          <li><b>Perhitungan:</b> volume × harga satuan, total, angka vs terbilang, rumus pembayaran, pajak.</li>
+          <li><b>Konsistensi antar dokumen:</b> nilai, rincian barang, nama & bentuk usaha penyedia, NPWP, NIP pejabat, nomor surat.</li>
+          <li><b>Tanggal:</b> hari vs tanggal, tanggal huruf vs angka, jangka waktu vs periode, urutan dokumen, keterlambatan & denda.</li>
+          <li><b>Format:</b> NIP 18 digit & kode jenis kelamin, NPWP, bulan romawi nomor surat, nomor/tanggal kosong, salah ketik.</li>
+          <li><b>Khusus jenis belanja:</b> mamin (daftar hadir, hari libur), hotel (malam menginap), konstruksi (progres vs pembayaran, retensi), standar harga.</li>
+        </ul>
+        <h3>Tips akurasi</h3>
+        <ul>
+          <li>File <b>Word (.docx)</b> paling akurat. PDF hasil ekspor Word juga baik.</li>
+          <li>Untuk <b>foto/scan</b>: foto lurus, terang, tidak miring. Hasil baca bisa dikoreksi di bagian "Teks hasil baca" lalu periksa ulang.</li>
+          <li>Pastikan judul dokumen tertulis jelas (mis. "BERITA ACARA SERAH TERIMA") agar dokumen dikenali.</li>
+        </ul>
+        <h3>Privasi</h3>
+        <p>Semua file diproses <b>di perangkat Anda sendiri</b> (browser). Tidak ada dokumen yang dikirim ke server mana pun. Riwayat disimpan di perangkat ini.</p>
+        <h3>Pasang di HP / laptop</h3>
+        <ul>
+          <li><b>Android (Chrome):</b> menu ⋮ → <i>Tambahkan ke layar utama / Instal aplikasi</i>.</li>
+          <li><b>iPhone (Safari):</b> tombol Bagikan → <i>Tambah ke Layar Utama</i>.</li>
+          <li><b>Laptop (Chrome/Edge):</b> ikon instal di ujung kanan kolom alamat.</li>
+        </ul>
+        <p>Setelah dipasang, aplikasi tetap bisa dipakai tanpa internet.</p>
+        <p class="muted small">Hasil pemeriksaan otomatis adalah alat bantu. Keputusan akhir tetap pada PPHP. Ketentuan pajak dan standar harga dapat berubah — sesuaikan di Pengaturan.</p>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <div id="printArea"></div>
+
+  <script src="vendor/jszip.min.js"></script>
+  <script src="vendor/pdf.min.js" defer></script>
+  <script src="vendor/tess/tesseract.min.js" defer></script>
+  <script src="js/util.js"></script>
+  <script src="js/extract.js"></script>
+  <script src="js/model.js"></script>
+  <script src="js/rules.js"></script>
+  <script src="js/report.js"></script>
+  <script src="js/app.js" defer></script>
+</body>
+</html>
