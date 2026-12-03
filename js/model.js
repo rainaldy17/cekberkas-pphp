@@ -34,7 +34,7 @@
   const CATEGORIES = [
     {
       id: 'mamin', name: 'Makan & Minum',
-      kw: /\b(makan|minum|mamin|snack|nasi box|nasi kotak|konsumsi|kudapan|katering|catering|coffee break|prasmanan)\b/i,
+      kw: /\b(makan|makanan|minum|minuman|mamin|snack|nasi box|nasi kotak|konsumsi|kudapan|katering|catering|coffee break|prasmanan)\b/i,
       required: [['SP', 'SPK', 'KONTRAK'], ['BAPHP'], ['BAST'], ['KUITANSI', 'INVOICE']],
       recommended: ['DAFTAR_HADIR', 'DOKUMENTASI', 'BAP'],
       tax: 'Makanan/minuman dari restoran/rumah makan/katering adalah objek PBJT (pajak daerah, umumnya 10%), bukan PPN. Jasa katering juga dapat dipotong PPh 23 (2%). Sesuaikan dengan Perda setempat.',
@@ -92,9 +92,19 @@
 
   // ---------- Pemecahan menjadi dokumen ----------
   function titleType(text) {
-    const t = U.norm(text).toUpperCase().replace(/[^A-Z0-9 /&().-]/g, '').trim();
-    if (!t || t.length > 90 || t.startsWith('LAMPIRAN')) return null;
-    for (const dt of DOC_TYPES) if (dt.re.test(t)) return dt.id;
+    const raw = U.norm(text);
+    let t = raw.toUpperCase().replace(/[^A-Z0-9 /&().-]/g, '').trim();
+    if (!t || t.startsWith('LAMPIRAN')) return null;
+    // judul berhuruf renggang dari PDF: "S U R A T  P E S A N A N"
+    const spaced = /^([A-Z] ){3,}[A-Z]\b/.test(t);
+    if (spaced) t = t.replace(/\b([A-Z]) (?=[A-Z]\b)/g, '$1').replace(/ /g, '');
+    if (t.length > 90) return null;
+    // kalimat isi (huruf kecil) yang kebetulan diawali nama dokumen, mis. "Surat Pesanan (SP) Nomor : ... Tanggal"
+    if (!spaced && /[a-z]/.test(raw) && /\b(nomor|tanggal|tgl)\b/i.test(raw)) return null;
+    for (const dt of DOC_TYPES) {
+      const re = spaced ? (dt.reC || (dt.reC = new RegExp(dt.re.source.replace(/ /g, '').replace(/\\b/g, '')))) : dt.re;
+      if (re.test(t)) return dt.id;
+    }
     return null;
   }
 
@@ -173,7 +183,7 @@
     const lines = [];
     doc.blocks.forEach((b, bi) => {
       if (b.kind === 'p') {
-        if (U.norm(b.text)) lines.push({ text: b.text, block: bi, row: -1 });
+        if (U.norm(b.text)) lines.push({ text: b.text, block: bi, row: -1, segs: b.segs });
       } else {
         b.rows.forEach((r, ri) => {
           const cells = r.filter(c => c != null).map(c => cellStr(c).split('\n').map(s => s.trim()).join(' / '));
@@ -301,17 +311,34 @@
     return out;
   }
 
-  /** Rincian dari baris teks (PDF/foto) — heuristik:  no  uraian  vol  satuan  harga  jumlah */
+  /** Rincian dari baris teks (PDF/foto). Mendukung baris lanjutan tanpa nomor, kolom tanggal & kondisi. */
   function rincianFromLines(doc) {
-    const items = [];
-    const re = /^\s*(\d{1,3})[.)]?\s+(.+?)\s+(\d{1,6}(?:[.,]\d+)?)\s+([A-Za-z][A-Za-z./ ]{0,14}?)\s+(?:Rp\.?\s*)?(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,-|,00)?\s+(?:Rp\.?\s*)?(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,-|,00)?\s*$/;
+    const MONEY = '(?:Rp\\.?\\s*)?(\\d{1,3}(?:\\.\\d{3})+|\\d{3,})(?:,-|,00|-)?';
+    const tail = new RegExp('^(.*?)\\s+(\\d{1,6}(?:[.,]\\d+)?)\\s+([A-Za-z][A-Za-z./]{0,14}(?:\\s[A-Za-z./]{1,10})?)\\s+' + MONEY + '\\s+' + MONEY + '\\s*$');
+    const tables = [];
+    let cur = null, lastNo = '', lastTgl = '';
+    const close = () => { if (cur && cur.items.length) tables.push(cur); cur = null; };
     doc.lines.forEach((l, li) => {
       if (l.row >= 0) return;
-      const m = U.norm(l.text).match(re);
-      if (!m) return;
-      items.push({ line: li, no: m[1], uraian: [m[2]], vols: [U.parseMoney(m[3])], satuan: m[4].trim(), hargaRaw: [m[5]], harga: [U.parseMoney(m[5])], jumlah: U.parseMoney(m[6]) });
+      const t = U.norm(l.text);
+      const tot = t.match(/^(?:.*\s)?(sub ?total|total|jumlah|grand total)\s*:?\s*(?:Rp\.?\s*)?(\d{1,3}(?:\.\d{3})+)(?:,-|,00|-)?\s*$/i);
+      if (tot && cur) { cur.totals.push({ label: tot[1].toUpperCase(), value: U.parseMoney(tot[2]), row: li, line: li }); return; }
+      const tb = t.match(/terbilang\s*:?\s*["“”']?\s*([A-Za-z][A-Za-z\s]+?)\s*["“”']?\s*$/i);
+      if (tb && cur) { cur.terbilang = { text: tb[1], row: li }; close(); return; }
+      const m = t.match(tail);
+      if (!m) { if (cur && cur.totals.length) close(); return; }
+      let pre = m[1].trim(), no = '', tgl = '';
+      const nm = pre.match(/^(\d{1,3})[.)]?\s+(.*)$/); if (nm) { no = nm[1]; pre = nm[2]; }
+      const dm = pre.match(/^(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{1,2}\s+[A-Za-z]{3,10}\s+\d{4})\s+(.*)$/); if (dm) { tgl = dm[1]; pre = dm[2]; }
+      pre = pre.replace(/\s+(baik|rusak|lengkap|sesuai)$/i, '').trim();
+      if (!pre || /^(no|uraian|nama barang)\b/i.test(pre)) return;
+      if (!cur) cur = { doc, fromText: true, map: {}, items: [], totals: [], terbilang: null, block: -1 };
+      if (no) { lastNo = no; lastTgl = tgl; } else if (!tgl) tgl = lastTgl;
+      cur.items.push({ row: li, line: li, no: no || lastNo, tanggal: tgl, lokasi: '', uraian: [pre], satuan: m[3].trim(), vols: [U.parseMoney(m[2])],
+        hargaRaw: [m[4]], harga: [U.parseMoney(m[4])], jumlah: U.parseMoney(m[5]), malam: null });
     });
-    return items.length ? [{ doc, fromText: true, map: {}, items, totals: [], terbilang: null }] : [];
+    close();
+    return tables;
   }
 
   CB.model = { DOC_TYPES, TYPE_BY_ID, CATEGORIES, CAT_BY_ID, MANUAL_COMMON, segment, detectCategory, rincianTables, rincianFromLines, titleType, shortName, flatten };

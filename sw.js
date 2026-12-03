@@ -1,5 +1,5 @@
 /* CekBerkas PPHP — service worker: aplikasi tetap jalan tanpa internet */
-const VERSION = 'cekberkas-v2';
+const VERSION = 'cekberkas-v3';
 const CORE = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/util.js', 'js/extract.js', 'js/model.js', 'js/rules.js', 'js/report.js', 'js/app.js',

@@ -15,7 +15,7 @@
   function makeCtx(docs, category, settings) {
     const ctx = {
       docs, category, cat: M.CAT_BY_ID[category], settings: Object.assign({}, DEFAULT_SETTINGS, settings || {}),
-      facts: {}, findings: [], passes: [], _keys: {}, rincian: [], rincianRows: new Set(), persons: [],
+      facts: {}, findings: [], passes: [], _keys: {}, rincian: [], rincianRows: new Set(), rincianLines: new Set(), persons: [],
     };
     ctx.add = (sev, group, title, detail, refs) => {
       const key = sev + '|' + title + '|' + (detail || '');
@@ -32,6 +32,9 @@
     };
     ctx.pass = (group, title, detail) => ctx.passes.push({ sev: 'ok', group, title, detail: detail || '' });
     return ctx;
+  }
+  function inRincian(ctx, d, l) {
+    return l.row >= 0 ? ctx.rincianRows.has(d.idx + ':' + l.block + ':' + l.row) : ctx.rincianLines.has(d.idx + ':' + d.lines.indexOf(l));
   }
   function ref(doc, text, idx) {
     const t = U.snippet(text, idx, 80).replace(/(\s*\/\s*){2,}/g, ' / ').replace(/(\s*\|\s*){2,}/g, ' | ').replace(/^(…?)\s*[/|]\s*/, '$1').replace(/\s*[/|]\s*(…?)$/, '$1');
@@ -70,6 +73,12 @@
       const tables = doc.source === 'docx' ? M.rincianTables(doc) : M.rincianFromLines(doc);
       tables.forEach(t => {
         ctx.rincian.push(t);
+        if (t.fromText) {
+          t.items.forEach(it => ctx.rincianLines.add(doc.idx + ':' + it.line));
+          t.totals.forEach(tt => ctx.rincianLines.add(doc.idx + ':' + tt.line));
+          if (t.terbilang) ctx.rincianLines.add(doc.idx + ':' + t.terbilang.row);
+          return;
+        }
         t.items.forEach(it => ctx.rincianRows.add(doc.idx + ':' + t.block + ':' + it.row));
         t.totals.forEach(tt => ctx.rincianRows.add(doc.idx + ':' + t.block + ':' + tt.row));
         if (t.terbilang) ctx.rincianRows.add(doc.idx + ':' + t.block + ':' + t.terbilang.row);
@@ -124,13 +133,14 @@
         if (U.approxEq(tt.value, sum, 1) || U.approxEq(tt.value, sum + addTax, 1)) {
           lastTotal = tt.value;
         } else {
-          ctx.add('error', 'Nilai & Perhitungan', 'Total rincian tidak sama dengan jumlah baris',
-            `Penjumlahan semua baris = ${U.rupiah(sum)}${addTax ? ' (+ pajak ' + U.rupiah(addTax) + ' = ' + U.rupiah(sum + addTax) + ')' : ''}, tetapi baris "${U.cap(L.toLowerCase())}" tertulis ${U.rupiah(tt.value)}.`,
+          ctx.add(t.fromText ? 'warn' : 'error', 'Nilai & Perhitungan', 'Total rincian tidak sama dengan jumlah baris',
+            `Penjumlahan semua baris = ${U.rupiah(sum)}${addTax ? ' (+ pajak ' + U.rupiah(addTax) + ' = ' + U.rupiah(sum + addTax) + ')' : ''}, tetapi baris "${U.cap(L.toLowerCase())}" tertulis ${U.rupiah(tt.value)}.` +
+            (t.fromText ? ' (Dari PDF/foto: mungkin ada baris yang tidak terbaca — cek "Lihat teks".)' : ''),
             [ref(doc, L + ' ' + U.angka(tt.value))]);
           lastTotal = tt.value;
         }
       });
-      if (lastTotal == null && t.items.length && sumOk) lastTotal = sum;
+      if (lastTotal == null && t.items.length && sumOk && !t.fromText) lastTotal = sum;
       t.total = lastTotal; t.sum = sum;
       // terbilang
       if (t.terbilang && lastTotal != null) {
@@ -360,6 +370,21 @@
       const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
       if (best) { ctx.facts.nilai = +best[0]; ctx.facts.nilaiFrom = 'nilai yang paling sering muncul'; }
     }
+    if (ctx.facts.nilai && !ctx.facts.nilaiAwal) {
+      const docsWith = {};
+      ctx.docs.forEach(d => d.lines.forEach(l => {
+        if (inRincian(ctx, d, l) || ['PENAWARAN', 'BA_NEGOSIASI', 'HPS'].includes(d.type)) return;
+        const t = flat(l.text);
+        amountsInLine(t).concat(terbilangRupiah(t)).forEach(a => { if (a.value >= 1000000) (docsWith[a.value] = docsWith[a.value] || new Set()).add(d.idx); });
+      }));
+      const cur = docsWith[ctx.facts.nilai] ? docsWith[ctx.facts.nilai].size : 0;
+      const best = Object.entries(docsWith).sort((a, b) => b[1].size - a[1].size)[0];
+      if (best && +best[0] !== ctx.facts.nilai && best[1].size >= 2 && cur === 0) {
+        ctx.add('warn', 'Nilai & Perhitungan', 'Total tabel rincian berbeda dengan nilai di dokumen lain',
+          `Total rincian ${ctx.facts.nilaiFrom} terbaca ${U.rupiah(ctx.facts.nilai)}, sedangkan ${best[1].size} dokumen menulis ${U.rupiah(+best[0])}. Nilai acuan memakai ${U.rupiah(+best[0])}; periksa tabel rinciannya.`);
+        ctx.facts.nilai = +best[0]; ctx.facts.nilaiFrom = 'nilai yang konsisten di ' + best[1].size + ' dokumen';
+      }
+    }
     const N = ctx.facts.nilai;
     if (!N) return;
     const N0 = ctx.facts.nilaiAwal; // nilai sebelum addendum
@@ -369,7 +394,7 @@
     const okDocs = new Set();
     ctx.docs.forEach(d => d.lines.forEach(l => {
       if (SKIP.includes(d.type)) return;
-      if (ctx.rincianRows.has(d.idx + ':' + l.block + ':' + l.row)) return;
+      if (inRincian(ctx, d, l)) return;
       const t = flat(l.text);
       const seen = new Set();
       const check = (v, idx, how) => {
@@ -400,7 +425,7 @@
     let ok = 0;
     ctx.docs.forEach(d => {
       d.lines.forEach((l, li) => {
-        if (ctx.rincianRows.has(d.idx + ':' + l.block + ':' + l.row)) return;
+        if (inRincian(ctx, d, l)) return;
         const t = flat(l.text);
         const re = /(?:Rp\.?\s*[.]?\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?:,-|,00|-)?\s*\(\s*([A-Za-z][A-Za-z\s]*?)\s*\)/g;
         let m;
@@ -457,7 +482,7 @@
       d.lines.forEach(l => {
         const t = flat(l.text);
         // "Pada hari ini Selasa tanggal Lima Belas bulan Desember tahun Dua Ribu ... (15-12-2026)"
-        const re = /hari\s+ini\s*,?\s*([A-Za-z']+)\s*,?\s*tanggal\s+([A-Za-z\s]+?)\s+bulan\s+([A-Za-z]+)\s+tahun\s+((?:(?:se)?[A-Za-z]+\s*)+?)\s*(?:\(\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})\s*\)|(?=[^A-Za-z\s])|$|\s+(?=(?:kami|yang|bertempat|di|telah|kita|saya)\b))/i;
+        const re = /hari\s+ini\s*,?\s*([A-Za-z'’`]+)\s*,?\s*tanggal\s+([A-Za-z\s]+?)\s+bulan\s+([A-Za-z]+)\s+tahun\s+((?:(?:se)?[A-Za-z]+\s*)+?)\s*(?:\(\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})\s*\)|(?=[^A-Za-z\s])|$|\s+(?=(?:kami|yang|bertempat|di|telah|kita|saya)\b))/i;
         const m = t.match(re);
         if (m) {
           const hari = U.hariNum(m[1]);
@@ -487,7 +512,7 @@
           if (good) ok++;
         }
         // "Senin, 14 Desember 2026" / "Hari/Tanggal: Senin, 14 Desember 2026"
-        const re2 = /\b(senin|selasa|rabu|kamis|jum'?at|sabtu|minggu)\s*[,/]?\s*(?:tanggal|tgl\.?)?\s*(\d{1,2})\s+([A-Za-z]{3,10})\s+(\d{4})/gi;
+        const re2 = /\b(senin|selasa|rabu|kamis|jum['’`]?at|sabtu|minggu)\s*[,/]?\s*(?:tanggal|tgl\.?)?\s*(\d{1,2})\s+([A-Za-z]{3,10})\s+(\d{4})/gi;
         let m2;
         while ((m2 = re2.exec(t))) {
           const dd = U.mkDate(+m2[4], U.monthNum(m2[3]), +m2[2]);
@@ -686,11 +711,21 @@
           if (NAME_REJECT.test(s) && s.length > 3) continue;
         }
         if (!name && li > 0) {
-          const prev = d.lines[li - 1].text.split(/\t+| {3,}| \| | \/ /).map(s => s.trim()).filter(Boolean);
-          const c = prev[prev.length - 1];
+          const prevL = d.lines[li - 1];
+          let c = null;
+          if (l.segs && prevL.segs && prevL.segs.length > 1) {
+            // tanda tangan dua kolom (PDF): ambil kolom di atas NIP
+            const sg = l.segs.find(g => m.index >= g.c0 && m.index < g.c1) || l.segs[l.segs.length - 1];
+            const near = prevL.segs.slice().sort((a, b) => Math.abs(a.xc - sg.xc) - Math.abs(b.xc - sg.xc))[0];
+            c = prevL.text.slice(near.c0, near.c1).trim();
+          } else {
+            const prev = prevL.text.split(/\t+| {3,}| \| | \/ /).map(s => s.trim()).filter(Boolean);
+            c = prev[prev.length - 1];
+          }
           if (c && !NAME_REJECT.test(c) && /[A-Za-z]{3,}/.test(c)) name = c;
         }
         if (!name) continue;
+        name = name.replace(/^\s*(nama\s*)?[:.]\s*/i, '').trim();
         const key = nameKey(name);
         if (!key) continue;
         (persons[key] = persons[key] || { key, names: new Set(), nips: {}, occ: [] });
@@ -757,13 +792,28 @@
     const pos = o.nameIdx >= 0 ? o.nameIdx : o.nipIdx;
     // 1) dalam sel tabel yang sama
     const a = t.lastIndexOf(' | ', pos), b = t.indexOf(' | ', o.nipEnd);
-    const cs = a < 0 ? 0 : a + 3, ce = b < 0 ? t.length : b;
+    let cs = a < 0 ? 0 : a + 3, ce = b < 0 ? t.length : b;
+    const sg0 = lines[o.li].segs && lines[o.li].segs.find(g => o.nipIdx >= g.c0 && o.nipIdx < g.c1);
+    if (sg0) { cs = sg0.c0; ce = sg0.c1; }
     const cell = rolesIn(t.slice(cs, ce)).map(r => ({ id: r.id, dist: r.end + cs <= pos ? pos - (r.end + cs) : r.start + cs >= o.nipEnd ? r.start + cs - o.nipEnd : 1e9 }));
     const best = cell.filter(x => x.dist < 1e9).sort((x, y) => x.dist - y.dist)[0];
     if (best) return best.id;
     // 2) baris di atas (blok tanda tangan), 3) baris di bawah
-    for (let k = o.li - 1; k >= Math.max(0, o.li - 3); k--) { const r = rolesIn(lines[k].text); if (r.length) return r[r.length - 1].id; }
-    for (let k = o.li + 1; k <= Math.min(lines.length - 1, o.li + 3); k++) { const r = rolesIn(lines[k].text); if (r.length) return r[0].id; }
+    const L0 = lines[o.li];
+    const sg = L0.segs && L0.segs.find(g => o.nipIdx >= g.c0 && o.nipIdx < g.c1);
+    const pick = (k, last) => {
+      const L = lines[k];
+      const rs = rolesIn(L.text);
+      if (!rs.length) return null;
+      if (sg && L.segs && L.segs.length) {
+        // pilih jabatan yang kolomnya sejajar dengan NIP (toleransi ±110 pt)
+        const withX = rs.map(r => { const g = L.segs.find(g => r.start >= g.c0 && r.start < g.c1) || L.segs[0]; return { id: r.id, dx: Math.abs(g.xc - sg.xc) }; }).sort((a, b) => a.dx - b.dx);
+        return withX[0].dx <= 110 ? withX[0].id : null;
+      }
+      return last ? rs[rs.length - 1].id : rs[0].id;
+    };
+    for (let k = o.li - 1; k >= Math.max(0, o.li - 4); k--) { const r = pick(k, true); if (r) return r; }
+    for (let k = o.li + 1; k <= Math.min(lines.length - 1, o.li + 3); k++) { const r = pick(k, false); if (r) return r; }
     return null;
   }
   const RNAME = Object.fromEntries(ROLES.map(r => [r.id, r.name]));
@@ -930,7 +980,7 @@
     const MAP = [[/surat pesanan|\bsp\b/i, ['SP']], [/\bspk\b|perintah kerja/i, ['SPK']], [/kontrak|perjanjian/i, ['KONTRAK']], [/bast|serah terima/i, ['BAST']],
       [/penyelesaian|pemeriksaan/i, ['BAPHP']], [/pembayaran/i, ['BAP']], [/ku?w?itansi/i, ['KUITANSI']]];
     ctx.docs.forEach(d => d.lines.forEach(l => {
-      const t = flat(l.text);
+      const t = String(l.text).replace(/\s*[|\t]\s*/g, ' ').replace(/\s+/g, ' '); // garis miring dipertahankan
       const m = t.match(/^\s*(?:\d+\s+)?((?:nomor|no\.?)[^:]{3,60}):\s*(.+)$/i);
       if (!m) return;
       const label = m[1];
@@ -938,7 +988,9 @@
       if (!hit) return;
       const targets = ctx.docs.filter(x => hit[1].includes(x.type) && x !== d && own[x.idx]);
       if (!targets.length) return;
-      const a = nomorTokens(m[2]);
+      // buang bagian tanggal yang ikut di belakang nomor ("; 16 November 2026", "Tanggal ...")
+      const nv = m[2].replace(/\s*(?:[;,]|\b(?:tanggal|tgl\.?)\b).*$/i, '').replace(/\s*\/\s*/g, '/');
+      const a = nomorTokens(nv);
       targets.forEach(x => {
         const b = nomorTokens(own[x.idx].v);
         if (!a.length || !b.length) return;
@@ -948,7 +1000,7 @@
           if (pa.toUpperCase() !== pb.toUpperCase()) diffs.push(`"${pa}" vs "${pb}"`);
         }
         if (diffs.length) ctx.add('error', 'Nomor Surat', `Nomor ${x.label} di ${d.label} tidak sama dengan dokumennya`,
-          `Di ${d.label}: "${U.norm(m[2]).slice(0, 60)}"; di ${x.label}: "${U.norm(own[x.idx].v)}". Beda: ${diffs.join(', ')}.`, [ref(d, t), ref(x, own[x.idx].t)]);
+          `Di ${d.label}: "${U.norm(nv).slice(0, 60)}"; di ${x.label}: "${U.norm(own[x.idx].v)}". Beda: ${diffs.join(', ')}.`, [ref(d, t), ref(x, own[x.idx].t)]);
         else if (a.length !== b.length) ctx.add('info', 'Nomor Surat', `Nomor ${x.label} ditulis tidak lengkap di salah satu dokumen`,
           `Di ${d.label}: "${a.join('/')}"; di ${x.label}: "${b.join('/')}".`, [ref(d, t), ref(x, own[x.idx].t)]);
       });
@@ -1063,7 +1115,7 @@
     if (base && totalVol) {
       docsOf(ctx, 'BAPHP', 'BAST').forEach(d => d.lines.forEach(l => {
         if (l.row < 0 || !l.cells) return;
-        if (ctx.rincianRows.has(d.idx + ':' + l.block + ':' + l.row)) return;
+        if (inRincian(ctx, d, l)) return;
         const m = l.text.match(/\|\s*(\d{1,3}(?:\.\d{3})*|\d+)\s*\|\s*(orang|pax|box|paket|porsi|ob|orang\s*\/\s*box|kotak|unit|buah|kamar|malam|kali|kegiatan|eksemplar|lembar)\b/i);
         if (!m) return;
         const v = U.parseMoney(m[1]);

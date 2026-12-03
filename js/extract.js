@@ -117,17 +117,23 @@
     rows.sort((a, b) => b.y - a.y);
     return rows.map(r => {
       r.items.sort((a, b) => a.x - b.x);
+      // segs: posisi tiap kolom (karakter & koordinat x) — dipakai untuk tanda tangan dua kolom
       let line = '', lastEnd = null;
+      const segs = [];
+      let seg = null;
       for (const it of r.items) {
         if (lastEnd != null) {
           const gap = it.x - lastEnd;
-          if (gap > it.h * 1.5) line += '\t';
+          if (gap > it.h * 1.5) { line += '\t'; seg = null; }
           else if (gap > it.h * 0.15 && !line.endsWith(' ')) line += ' ';
         }
+        if (!seg) { seg = { c0: line.length, x0: it.x }; segs.push(seg); }
         line += it.s;
         lastEnd = it.x + it.w;
+        seg.c1 = line.length; seg.x1 = lastEnd;
       }
-      return line;
+      segs.forEach(g => { g.xc = (g.x0 + g.x1) / 2; });
+      return { text: line, segs };
     });
   }
 
@@ -142,7 +148,7 @@
       const page = await pdf.getPage(i);
       const tc = await page.getTextContent();
       const lines = pageItemsToLines(tc.items);
-      textChars += lines.join('').replace(/\s/g, '').length;
+      textChars += lines.map(l => l.text).join('').replace(/\s/g, '').length;
       pages.push({ page, lines });
     }
     // PDF hasil scan (tanpa teks) → OCR per halaman
@@ -155,7 +161,7 @@
       }
       return { blocks, source: 'ocr' };
     }
-    pages.forEach(p => p.lines.forEach(t => blocks.push({ kind: 'p', text: t })));
+    pages.forEach(p => p.lines.forEach(l => blocks.push({ kind: 'p', text: l.text, segs: l.segs })));
     return { blocks, source: 'pdf' };
   }
 
