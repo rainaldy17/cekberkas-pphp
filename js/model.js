@@ -91,6 +91,39 @@
   ];
 
   // ---------- Pemecahan menjadi dokumen ----------
+  // frasa judul yang masih bisa dikenali walau awal judul terpotong/terlipat di foto
+  const OCR_KEYS = [
+    [/ACARA SERAH TERIMA|SERAH TERIMA HASIL|SERAH TERIMA PEKERJAAN/, 'BAST'],
+    [/ACARA PEMBAYARAN/, 'BAP'],
+    [/ACARA (PEMERIKSAAN|PENYELESAIAN)|PENYELESAIAN HASIL PEKERJAAN/, 'BAPHP'],
+    [/PERINTAH KERJA|^SURAT PERINTAH$/, 'SPK'],
+    [/RESUME BELANJA|RINGKASAN KONTRAK/, 'RESUME'],
+    [/^SURAT PESANAN$/, 'SP'],
+    [/^K[UW]{1,2}ITANSI$/, 'KUITANSI'],
+  ];
+  function ocrTitleType(text) {
+    for (let seg of String(text).split(/\t+/)) {
+      seg = U.norm(seg).replace(/^([^A-Za-z]*[A-Za-z]{1,2}[^A-Za-z]+)+(?=[A-Z]{3})/, ''); // buang sisa huruf acak di depan
+      const tt = titleType(seg);
+      if (tt) return tt;
+      const letters = seg.replace(/[^A-Za-z]/g, '');
+      if (letters.length < 8 || seg.length > 80) continue;
+      if (letters.replace(/[^A-Z]/g, '').length / letters.length < 0.8) continue; // judul selalu huruf besar
+      const up = seg.toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim();
+      const hit = OCR_KEYS.find(([re]) => re.test(up));
+      if (hit) return hit[1];
+    }
+    return null;
+  }
+  // dokumen tanpa judul terbaca: tebak dari isinya
+  function guessType(text) {
+    const head = text.split('\n').slice(0, 20);
+    for (const l of head) { const t = ocrTitleType(l); if (t) return t; }
+    if (/(sudah|telah)\s+(di)?terima\s+dari/i.test(text) && /(jumlah\s+uang|uang\s+sejumlah|untuk\s+(keperluan|pembayaran))/i.test(text)) return 'KUITANSI';
+    if (/nomor\s+spk|spk\s+ini/i.test(text)) return 'SPK';
+    return null;
+  }
+
   function titleType(text) {
     const raw = U.norm(text);
     let t = raw.toUpperCase().replace(/[^A-Z0-9 /&().-]/g, '').trim();
@@ -119,7 +152,7 @@
       };
       for (const b of f.blocks) {
         let tt = null, ttText = '';
-        if (b.kind === 'p') { tt = titleType(b.text); ttText = b.text; }
+        if (b.kind === 'p') { tt = f.source === 'ocr' ? ocrTitleType(b.text) : titleType(b.text); ttText = b.text; }
         else {
           // judul yang diletakkan di dalam tabel (baris awal, satu sel terisi)
           for (const r of b.rows.slice(0, 2)) {
@@ -152,6 +185,19 @@
         continue;
       }
       out.push(d);
+    }
+    // foto tanpa judul: tebak dari isi, atau anggap halaman lanjutan dokumen sebelumnya
+    for (let i = 0; i < out.length; i++) {
+      const d = out[i];
+      if (d.type || d.source !== 'ocr') continue;
+      const g = guessType(textOf(d));
+      if (g) { d.type = g; d.title = TYPE_BY_ID[g].name; continue; }
+      const prev = out[i - 1];
+      if (prev && prev.source === 'ocr') {
+        prev.blocks = prev.blocks.concat(d.blocks);
+        if (!prev.file.split(' + ').includes(d.file)) prev.file += ' + ' + d.file;
+        out.splice(i--, 1);
+      }
     }
     // label unik
     const count = {};

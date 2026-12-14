@@ -231,9 +231,29 @@
     const w = await getWorker();
     ocrProgressCb = onProgress;
     try {
-      const { data } = await w.recognize(canvas);
+      let { data } = await w.recognize(canvas);
+      // foto miring/terbalik (mis. tabel landscape difoto tegak): coba putar bila hasilnya buruk
+      const good = d => (d.text.match(/(^|\s)[A-Za-z]{4,}[.,:]?(?=\s|$)/g) || []).length; // kata yang masuk akal
+      if (data.confidence < 55) {
+        let best = good(data);
+        for (const deg of [90, 270]) {
+          const r = (await w.recognize(rotateCanvas(canvas, deg))).data;
+          const g = good(r);
+          if (g > best * 1.5 && g >= 30) { data = r; best = g; }
+        }
+      }
       return data.text.split('\n').map(s => s.replace(/ {3,}/g, '\t').trimEnd());
     } finally { ocrProgressCb = null; }
+  }
+
+  function rotateCanvas(src, deg) {
+    const c = document.createElement('canvas');
+    const side = deg % 180 !== 0;
+    c.width = side ? src.height : src.width; c.height = side ? src.width : src.height;
+    const g = c.getContext('2d');
+    g.translate(c.width / 2, c.height / 2); g.rotate(deg * Math.PI / 180);
+    g.drawImage(src, -src.width / 2, -src.height / 2);
+    return c;
   }
 
   async function readImage(file, progress) {

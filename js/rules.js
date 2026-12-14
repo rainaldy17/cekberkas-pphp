@@ -17,9 +17,16 @@
       docs, category, cat: M.CAT_BY_ID[category], settings: Object.assign({}, DEFAULT_SETTINGS, settings || {}),
       facts: {}, findings: [], passes: [], _keys: {}, rincian: [], rincianRows: new Set(), rincianLines: new Set(), persons: [],
     };
+    const srcOf = {}; docs.forEach(d => { srcOf[d.label] = d.source; });
+    const allOcr = docs.length && docs.every(d => d.source === 'ocr');
     ctx.add = (sev, group, title, detail, refs) => {
-      const key = sev + '|' + title + '|' + (detail || '');
       refs = (refs || []).filter(Boolean);
+      // temuan yang hanya bersumber dari foto bisa saja salah baca OCR → "perlu dicek", bukan "salah"
+      if (sev === 'error' && (refs.length ? refs.some(r => srcOf[r.doc] === 'ocr') : allOcr)) {
+        sev = 'warn';
+        detail = (detail || '') + ' (Dibaca dari foto: cocokkan dulu dengan kertasnya, bisa jadi salah baca.)';
+      }
+      const key = sev + '|' + title + '|' + (detail || '');
       if (ctx._keys[key]) {
         const f = ctx._keys[key];
         refs.forEach(r => { if (!f.refs.some(x => x.doc === r.doc && x.text === r.text)) f.refs.push(r); });
@@ -87,6 +94,13 @@
 
     ctx.rincian.forEach(t => {
       const doc = t.doc;
+      // baris hasil baca PDF/foto yang tidak masuk akal (mis. "8 × 2.025 = 26") bukan baris rincian sungguhan
+      if (t.fromText) t.items = t.items.filter(it => {
+        if (it.jumlah == null || it.jumlah < 1000) return false;
+        const h = it.harga.filter(x => x != null);
+        if (it.vols.length === 1 && h.length === 1 && it.vols[0]) { const r = it.jumlah / (it.vols[0] * h[0]); return r > 0.33 && r < 3; }
+        return true;
+      });
       let okRows = 0, sum = 0, sumOk = true;
       t.items.forEach(it => {
         const where = [it.no && 'No. ' + it.no, it.tanggal, it.lokasi].filter(Boolean).join(', ');
@@ -719,8 +733,11 @@
             const near = prevL.segs.slice().sort((a, b) => Math.abs(a.xc - sg.xc) - Math.abs(b.xc - sg.xc))[0];
             c = prevL.text.slice(near.c0, near.c1).trim();
           } else {
+            // tanpa posisi (foto): ambil kolom dengan urutan yang sama dengan kolom NIP
             const prev = prevL.text.split(/\t+| {3,}| \| | \/ /).map(s => s.trim()).filter(Boolean);
-            c = prev[prev.length - 1];
+            const col = before.split(/\t+| {3,}/).length - 1;
+            const cur = t.split(/\t+| {3,}/).map(s => s.trim()).filter(Boolean);
+            c = cur.length > 1 || col > 0 ? prev[Math.min(col, prev.length - 1)] : prev[prev.length - 1];
           }
           if (c && !NAME_REJECT.test(c) && /[A-Za-z]{3,}/.test(c)) name = c;
         }
@@ -990,10 +1007,13 @@
       if (!targets.length) return;
       // buang bagian tanggal yang ikut di belakang nomor ("; 16 November 2026", "Tanggal ...")
       const nv = m[2].replace(/\s*(?:[;,]|\b(?:tanggal|tgl\.?)\b).*$/i, '').replace(/\s*\/\s*/g, '/');
+      if (!nv.includes('/')) return; // bukan nomor surat (mis. hanya tanggal)
       const a = nomorTokens(nv);
       targets.forEach(x => {
         const b = nomorTokens(own[x.idx].v);
         if (!a.length || !b.length) return;
+        // selisih 1–2 huruf pada foto hampir pasti salah baca OCR
+        if ((d.source === 'ocr' || x.source === 'ocr') && U.lev(a.join('/').toUpperCase(), b.join('/').toUpperCase()) <= 2) return;
         const diffs = [];
         for (let i = 1; i <= Math.min(a.length, b.length); i++) {
           const pa = a[a.length - i], pb = b[b.length - i];
