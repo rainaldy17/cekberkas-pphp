@@ -104,7 +104,9 @@
     }
   }
 
-  function pageItemsToLines(items) {
+  function pageItemsToLines(items, view) {
+    const [vx0, vy0, vx1, vy1] = view || [0, 0, 1, 1];
+    const W = vx1 - vx0 || 1, H = vy1 - vy0 || 1;
     const rows = [];
     for (const it of items) {
       if (!it.str || !it.str.trim()) continue;
@@ -133,7 +135,9 @@
         seg.c1 = line.length; seg.x1 = lastEnd;
       }
       segs.forEach(g => { g.xc = (g.x0 + g.x1) / 2; });
-      return { text: line, segs };
+      const top = Math.max(...r.items.map(i => r.y + i.h)), x1 = Math.max(...r.items.map(i => i.x + i.w));
+      const box = [(r.items[0].x - vx0) / W, (vy1 - top) / H, (x1 - vx0) / W, (vy1 - r.y + r.h * 0.25) / H];
+      return { text: line, segs, box };
     });
   }
 
@@ -147,7 +151,7 @@
       progress && progress(`Membaca PDF halaman ${i}/${pdf.numPages}`);
       const page = await pdf.getPage(i);
       const tc = await page.getTextContent();
-      const lines = pageItemsToLines(tc.items);
+      const lines = pageItemsToLines(tc.items, page.view);
       textChars += lines.map(l => l.text).join('').replace(/\s/g, '').length;
       pages.push({ page, lines });
     }
@@ -156,13 +160,25 @@
       for (let i = 0; i < pages.length; i++) {
         progress && progress(`PDF berupa scan — OCR halaman ${i + 1}/${pages.length} (agak lama)`);
         const canvas = await renderPage(pages[i].page);
-        const lines = await ocrCanvas(canvas, (p) => progress && progress(`OCR halaman ${i + 1}/${pages.length}: ${p}%`));
-        lines.forEach(t => blocks.push({ kind: 'p', text: t }));
+        const r = await ocrCanvas(canvas, (p) => progress && progress(`OCR halaman ${i + 1}/${pages.length}: ${p}%`));
+        r.lines.forEach(l => blocks.push({ kind: 'p', text: l.text, loc: { p: i, b: l.box } }));
+        pages[i].url = await canvasUrl(r.canvas);
       }
-      return { blocks, source: 'ocr' };
+      return { blocks, source: 'ocr', pages: pages.map(p => ({ url: p.url })) };
     }
-    pages.forEach(p => p.lines.forEach(l => blocks.push({ kind: 'p', text: l.text, segs: l.segs })));
-    return { blocks, source: 'pdf' };
+    pages.forEach((p, pi) => p.lines.forEach(l => blocks.push({ kind: 'p', text: l.text, segs: l.segs, loc: { p: pi, b: l.box } })));
+    return { blocks, source: 'pdf', pages: pages.map(p => ({ pdfPage: p.page })) };
+  }
+
+  function canvasUrl(c) {
+    return new Promise(res => c.toBlob(b => res(URL.createObjectURL(b)), 'image/jpeg', 0.8));
+  }
+  /** gambar halaman ke-p dari file yang sudah dibaca (untuk ditampilkan saat temuan diklik) */
+  async function pageImage(data, p) {
+    const pg = data && data.pages && data.pages[p];
+    if (!pg) return null;
+    if (!pg.url && pg.pdfPage) pg.url = await canvasUrl(await renderPage(pg.pdfPage));
+    return pg.url;
   }
 
   async function renderPage(page) {
@@ -232,17 +248,24 @@
     ocrProgressCb = onProgress;
     try {
       let { data } = await w.recognize(canvas);
+      let used = canvas;
       // foto miring/terbalik (mis. tabel landscape difoto tegak): coba putar bila hasilnya buruk
       const good = d => (d.text.match(/(^|\s)[A-Za-z]{4,}[.,:]?(?=\s|$)/g) || []).length; // kata yang masuk akal
       if (data.confidence < 55) {
         let best = good(data);
         for (const deg of [90, 270]) {
-          const r = (await w.recognize(rotateCanvas(canvas, deg))).data;
+          const rc = rotateCanvas(canvas, deg);
+          const r = (await w.recognize(rc)).data;
           const g = good(r);
-          if (g > best * 1.5 && g >= 30) { data = r; best = g; }
+          if (g > best * 1.5 && g >= 30) { data = r; best = g; used = rc; }
         }
       }
-      return data.text.split('\n').map(s => s.replace(/ {3,}/g, '\t').trimEnd());
+      const W = used.width, H = used.height;
+      const fix = t => t.replace(/\n$/, '').replace(/ {3,}/g, '\t').trimEnd();
+      const lines = data.lines && data.lines.length
+        ? data.lines.map(l => ({ text: fix(l.text), box: [l.bbox.x0 / W, l.bbox.y0 / H, l.bbox.x1 / W, l.bbox.y1 / H] }))
+        : data.text.split('\n').map(t => ({ text: fix(t) }));
+      return { lines, canvas: used };
     } finally { ocrProgressCb = null; }
   }
 
@@ -260,8 +283,8 @@
     progress && progress('Menyiapkan OCR (pertama kali agak lama)…');
     const img = await loadImage(file);
     const canvas = imageToCanvas(img);
-    const lines = await ocrCanvas(canvas, p => progress && progress(`Membaca teks foto ${file.name}: ${p}%`));
-    return { blocks: lines.map(t => ({ kind: 'p', text: t })), source: 'ocr' };
+    const r = await ocrCanvas(canvas, p => progress && progress(`Membaca teks foto ${file.name}: ${p}%`));
+    return { blocks: r.lines.map(l => ({ kind: 'p', text: l.text, loc: l.box && { p: 0, b: l.box } })), source: 'ocr', pages: [{ url: r.canvas === canvas ? URL.createObjectURL(file) : await canvasUrl(r.canvas) }] };
   }
 
   async function readText(file) {
@@ -279,5 +302,5 @@
     throw new Error('Jenis file tidak didukung: ' + file.name);
   }
 
-  CB.extract = { readFile, readDocx, readPdf, readImage };
+  CB.extract = { readFile, readDocx, readPdf, readImage, pageImage };
 })(globalThis.CB = globalThis.CB || {});

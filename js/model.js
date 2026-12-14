@@ -151,6 +151,7 @@
         docs.push(cur);
       };
       for (const b of f.blocks) {
+        if (!b.file) b.file = f.name;
         let tt = null, ttText = '';
         if (b.kind === 'p') { tt = f.source === 'ocr' ? ocrTitleType(b.text) : titleType(b.text); ttText = b.text; }
         else {

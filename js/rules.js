@@ -45,7 +45,27 @@
   }
   function ref(doc, text, idx) {
     const t = U.snippet(text, idx, 80).replace(/(\s*\/\s*){2,}/g, ' / ').replace(/(\s*\|\s*){2,}/g, ' | ').replace(/^(…?)\s*[/|]\s*/, '$1').replace(/\s*[/|]\s*(…?)$/, '$1');
-    return { doc: doc.label, docIdx: doc.idx, text: t };
+    const r = { doc: doc.label, docIdx: doc.idx, text: t };
+    const loc = locate(doc, text, idx);
+    if (loc) r.loc = loc;
+    return r;
+  }
+  // cari baris asal teks → posisi di foto/halaman PDF (untuk dibuka saat temuan diklik)
+  const squash = t => String(t).toLowerCase().replace(/[\s|\t…]+/g, '');
+  function locate(doc, text, idx) {
+    if (!doc || !doc.lines || !doc.blocks) return null;
+    const tries = [squash(text)];
+    const parts = String(text).split(' — ');
+    if (parts.length > 1) tries.push(squash(parts[parts.length - 1]).slice(0, 25));
+    if (idx != null) tries.push(squash(String(text).slice(Math.max(0, idx - 5), idx + 20)));
+    for (const key of tries) {
+      if (key.length < 4) continue;
+      let hit = doc.lines.find(l => squash(l.text) === key);
+      if (!hit && key.length >= 8) hit = doc.lines.find(l => { const lk = squash(l.text); return lk.includes(key) || (lk.length >= 8 && key.includes(lk)); });
+      const b = hit && doc.blocks[hit.block];
+      if (b && b.loc && b.loc.b && b.file) return { file: b.file, p: b.loc.p, b: b.loc.b.map(v => Math.round(v * 1000) / 1000) };
+    }
+    return null;
   }
   function plain(t) { return String(t).replace(/\s*\|\s*/g, ' | ').replace(/[\t ]+/g, ' '); }
   function flat(t) { return String(t).replace(/\s*[|]\s*/g, ' ').replace(/\s+\/\s+/g, ' ').replace(/[\t ]+/g, ' ').replace(/\s+/g, ' '); }

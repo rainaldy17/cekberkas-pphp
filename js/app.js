@@ -293,7 +293,9 @@
   function findingCard(x, i, st) {
     const refs = x.refs || [];
     const show = refs.slice(0, 2), more = refs.slice(2);
-    const refHtml = r => `<li><span class="rd">${esc(r.doc)}</span>${esc(r.text)}</li>`;
+    const refHtml = r => r.loc
+      ? `<li class="has-loc" data-loc="${esc(JSON.stringify(r.loc))}" data-doc="${esc(r.doc)}" role="button" tabindex="0"><span class="rd">${esc(r.doc)}</span>${esc(r.text)}<span class="loc-btn">🔍 Lihat di ${/\.pdf$/i.test(r.loc.file) ? 'PDF' : 'foto'}</span></li>`
+      : `<li><span class="rd">${esc(r.doc)}</span>${esc(r.text)}</li>`;
     const done = (st.done || {})[i];
     return `<div class="finding ${x.sev} ${done ? 'done' : ''}" id="f${i}">
       <div class="fh"><span class="ft">${esc(x.title)}</span><span class="pill pill-${x.sev}">${esc(x.group)}</span></div>
@@ -311,10 +313,59 @@
       `<button class="btn btn-secondary" id="reOcr">Periksa ulang</button>`;
   }
 
+  // ---------- buka foto/halaman PDF di lokasi temuan ----------
+  function bindLocs() {
+    $$('li.has-loc').forEach(li => {
+      const open = () => openViewer(JSON.parse(li.dataset.loc), li.dataset.doc);
+      li.onclick = open;
+      li.onkeydown = e => { if (e.key === 'Enter') open(); };
+    });
+  }
+  async function openViewer(loc, docLabel) {
+    const f = state.files.find(x => x.name === loc.file && x.data);
+    if (!f) { toast('File "' + loc.file + '" tidak ada di sesi ini. Lampirkan lagi filenya lalu periksa ulang.'); return; }
+    let v = $('#viewer');
+    if (!v) {
+      v = document.createElement('div');
+      v.id = 'viewer'; v.className = 'viewer';
+      v.innerHTML = `<div class="vbar"><span class="vtitle"></span><button class="vbtn" data-v="zoom" title="Perbesar">＋</button><button class="vbtn" data-v="close" title="Tutup">✕</button></div>
+        <div class="vscroll"><div class="vwrap"><img alt="Halaman dokumen"><div class="vmark"></div></div></div>`;
+      document.body.appendChild(v);
+      const close = () => { v.hidden = true; document.body.classList.remove('noscroll'); };
+      v.querySelector('[data-v=close]').onclick = close;
+      v.querySelector('[data-v=zoom]').onclick = () => zoomViewer(v);
+      v.querySelector('img').ondblclick = () => zoomViewer(v);
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && !v.hidden) close(); });
+    }
+    v.hidden = false; document.body.classList.add('noscroll');
+    v.querySelector('.vtitle').textContent = (docLabel ? docLabel + ' — ' : '') + loc.file + (f.data.pages && f.data.pages.length > 1 ? ', hal. ' + (loc.p + 1) : '');
+    const img = v.querySelector('img'), mark = v.querySelector('.vmark'), wrap = v.querySelector('.vwrap');
+    wrap.classList.remove('zoom'); mark.hidden = true; img.removeAttribute('src');
+    const url = await CB.extract.pageImage(f.data, loc.p);
+    if (!url) { toast('Gambar halaman tidak tersedia'); return; }
+    const [x0, y0, x1, y1] = loc.b, pad = 0.006;
+    Object.assign(mark.style, { left: (x0 - pad) * 100 + '%', top: (y0 - pad) * 100 + '%', width: (x1 - x0 + 2 * pad) * 100 + '%', height: (y1 - y0 + 2 * pad) * 100 + '%' });
+    img.onload = () => { mark.hidden = false; centerMark(v); };
+    img.src = url;
+  }
+  function zoomViewer(v) {
+    v.querySelector('.vwrap').classList.toggle('zoom');
+    v.querySelector('[data-v=zoom]').textContent = v.querySelector('.vwrap').classList.contains('zoom') ? '－' : '＋';
+    centerMark(v);
+  }
+  function centerMark(v) {
+    const sc = v.querySelector('.vscroll'), m = v.querySelector('.vmark');
+    requestAnimationFrame(() => {
+      sc.scrollTop = m.offsetTop - sc.clientHeight / 2 + m.offsetHeight / 2;
+      sc.scrollLeft = m.offsetLeft - sc.clientWidth / 2 + m.offsetWidth / 2;
+    });
+  }
+
   function bindResult() {
     const c = state.current, st = c.state;
     $$('[data-filter]').forEach(b => b.onclick = () => { state.filter = state.filter === b.dataset.filter ? null : b.dataset.filter; renderResult(); });
-    $$('.refs-more').forEach(b => b.onclick = () => { b.previousElementSibling.hidden = false; b.remove(); });
+    $$('.refs-more').forEach(b => b.onclick = () => { b.previousElementSibling.hidden = false; b.remove(); bindLocs(); });
+    bindLocs();
     $$('[data-done]').forEach(cb => cb.onchange = () => {
       st.done = st.done || {}; st.done[cb.dataset.done] = cb.checked;
       cb.closest('.finding').classList.toggle('done', cb.checked); saveCurrent(true);
@@ -336,7 +387,12 @@
     const re = $('#reOcr'); if (re) re.onclick = () => {
       $$('.ocr-edit').forEach(t => {
         const f = state.files.find(x => x.id === +t.dataset.fid);
-        if (f) f.data = { blocks: t.value.split('\n').map(s => ({ kind: 'p', text: s })), source: 'txt' };
+        if (f) {
+          // tetap simpan posisi baris (agar temuan masih bisa dibuka di foto/PDF) selama jumlah barisnya sama
+          const old = f.data.blocks, lines = t.value.split('\n'), same = old.length === lines.length;
+          f.data = Object.assign({}, f.data, { blocks: lines.map((s, i) => ({ kind: 'p', text: s, file: f.name,
+            loc: same && old[i].loc ? old[i].loc : undefined, segs: same && old[i].text === s ? old[i].segs : undefined })) });
+        }
       });
       analyzeNow();
     };
