@@ -150,19 +150,30 @@
         cur = { type, title: title || (type ? TYPE_BY_ID[type].name : f.name), file: f.name, source: f.source, blocks: [] };
         docs.push(cur);
       };
-      for (const b of f.blocks) {
+      f.blocks.forEach((b, bi) => {
         if (!b.file) b.file = f.name;
         let tt = null, ttText = '';
-        if (b.kind === 'p') { tt = f.source === 'ocr' ? ocrTitleType(b.text) : titleType(b.text); ttText = b.text; }
+        if (b.kind === 'p') {
+          tt = f.source === 'ocr' ? ocrTitleType(b.text) : titleType(b.text); ttText = b.text;
+          // judul dipecah dua baris: "BERITA ACARA" / "SERAH TERIMA HASIL PEKERJAAN"
+          const nx = f.blocks[bi + 1];
+          if ((!tt || tt === 'BAKP') && /^\s*(BERITA\s+ACARA|SURAT)\s*$/i.test(b.text) && nx && nx.kind === 'p') {
+            const t2 = titleType(U.norm(b.text) + ' ' + U.norm(nx.text));
+            if (t2) { tt = t2; ttText = U.norm(b.text) + ' ' + U.norm(nx.text); }
+          }
+        }
         else {
           // judul yang diletakkan di dalam tabel (baris awal, satu sel terisi)
           for (const r of b.rows.slice(0, 2)) {
             const filled = r.filter(c => c != null && U.norm(c));
-            if (filled.length === 1) {
-              const first = String(filled[0]).split('\n').map(U.norm).find(Boolean) || '';
+            // satu sel terisi, atau sel pertama berisi judul pendek (mis. "SURAT PESANAN (SP)" di samping "SATUAN KERJA")
+            const cands = filled.length === 1 ? filled : filled.slice(0, 1).filter(c => String(c).length < 60);
+            for (const c of cands) {
+              const first = String(c).split('\n').map(U.norm).find(Boolean) || '';
               tt = titleType(first);
               if (tt) { ttText = first; break; }
             }
+            if (tt) break;
           }
         }
         {
@@ -175,7 +186,7 @@
         }
         if (!cur) start(null, null);
         cur.blocks.push(b);
-      }
+      });
     }
     // buang "dokumen" yang hanya berisi kop surat sebelum judul pertama, gabungkan ke dokumen setelahnya
     const out = [];
@@ -265,7 +276,7 @@
     no: /^(NO|NOMOR|NO URUT)$/,
     tanggal: /TANGGAL|HARI|TGL/,
     lokasi: /LOKASI|TEMPAT|KECAMATAN|DESA|KELURAHAN/,
-    uraian: /URAIAN|NAMA BARANG|JENIS|BARANG|PEKERJAAN|ITEM|DESKRIPSI|NAMA PAKET|KEGIATAN|MENU|KETERANGAN BARANG/,
+    uraian: /URAIAN|NAMA BARANG|JENIS|BARANG|PEKERJAAN|ITEM|DESKRIPSI|NAMA PAKET|KEGIATAN|MENU|KETERANGAN BARANG|NAMA PRODUK|PRODUK|LAYANAN/,
     vol: /^VOL|VOLUME|QTY|KUANTITAS|BANYAK|KUANTUM|JUMLAH BARANG|JML BARANG|JML\.? ?UNIT|^JUMLAH UNIT/,
     satuan: /^SAT$|^SATUAN$|^SAT /,
     harga: /HARGA SATUAN|HARGA \/|^HARGA$|^HARGA \(RP\)$|HARGA PER|TARIF|^HRG/,

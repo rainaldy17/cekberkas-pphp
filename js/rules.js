@@ -203,7 +203,13 @@
       let same = 0;
       const matched = new Set();
       t.items.forEach(it => {
-        const b = bmap.get(key(it)) || bmap.get(key2(it));
+        let b = bmap.get(key(it)) || bmap.get(key2(it));
+        if (!b) {
+          // nama item ditulis lebih panjang/pendek (mis. "Lemo Hotel - Fullday Meeting Package - Belanja Sewa Hotel …" vs "Belanja Sewa Hotel …")
+          const k = key2(it), free = base.items.filter(x => !matched.has(x));
+          b = free.find(x => { const kx = key2(x); return Math.min(k.length, kx.length) >= 10 && (k.includes(kx) || kx.includes(k)); })
+            || (free.length === 1 && t.items.length === 1 && base.items.length === 1 && it.jumlah === free[0].jumlah ? free[0] : null);
+        }
         const label = [it.tanggal, it.lokasi, it.uraian.join(' + ')].filter(Boolean).join(' — ');
         if (!b) {
           ctx.add('warn', 'Konsistensi Antar Dokumen', `Item di ${t.doc.label} tidak ada di ${base.doc.label}`, label, [ref(t.doc, label)]);
@@ -623,6 +629,10 @@
       const rj = /(\d{1,3})\s*\(\s*([A-Za-z\s]+?)\s*\)\s*hari\s*(kalender|kerja)?/gi;
       while ((m = rj.exec(t))) {
         if (/rangkap/i.test(t.slice(Math.max(0, m.index - 12), m.index))) continue;
+        // hanya jangka waktu pekerjaan, bukan tenggat di syarat-syarat umum (pembayaran 14 hari kerja, kesempatan 50 hari, dst.)
+        const pre = t.slice(Math.max(0, m.index - 70), m.index);
+        const labelled = /(jangka\s+waktu|waktu\s+(pelaksanaan|penyelesaian|pekerjaan)|lama\s+pekerjaan|\bselama)\b[^.;]*$/i.test(pre);
+        if (!labelled && !(t.length < 60 && !/selambat|paling\s+lambat|kesempatan|sejak|setelah|sebelum|denda/i.test(t))) continue;
         jangka_.push({ n: +m[1], kerja: /kerja/i.test(m[3] || ''), d, t, idx: m.index });
       }
       const rp = new RegExp('(\\d{1,2})\\s*(?:' + MONTHS_RE + ')?\\s*(\\d{4})?\\s*(?:s\\.?\\s*\\/?\\s*d\\.?|sampai(?:\\s+dengan)?|hingga|sd)\\s*(\\d{1,2})\\s+' + MONTHS_RE + '\\s+(\\d{4})', 'gi');
@@ -820,6 +830,7 @@
   ];
   function rolesIn(text) {
     const out = [];
+    text = String(text).replace(/ \/ /g, '   '); // "Pejabat Pelaksana / Teknis Kegiatan" (baris sel Word) — panjang tetap sama
     ROLES.forEach(r => { r.re.lastIndex = 0; let m; while ((m = r.re.exec(text))) out.push({ id: r.id, start: m.index, end: m.index + m[0].length }); });
     // buang yang tumpang tindih (mis. "pemeriksa/penerima hasil pekerjaan" vs "penerima hasil pekerjaan")
     return out.sort((a, b) => a.start - b.start || b.end - a.end).filter((x, i, arr) => !arr.some((y, j) => j !== i && y.start <= x.start && y.end >= x.end && (y.end - y.start) > (x.end - x.start)));
@@ -1223,6 +1234,20 @@
 
   // ===================== 16. Penulisan =====================
   function rPenulisan(ctx) {
+    // isian yang masih titik-titik (mis. "Kapasitas : ..........")
+    const blanks = [];
+    ctx.docs.forEach(d => d.lines.forEach(l => {
+      const t = plain(l.text);
+      const re = /([A-Za-z][A-Za-z ]{1,30}?)\s*:\s*(?:\.{6,}|…{2,}|_{6,})/g;
+      let m;
+      while ((m = re.exec(t))) blanks.push({ label: U.norm(m[1]), d, t, idx: m.index });
+    }));
+    if (blanks.length) {
+      const byDoc = {};
+      blanks.forEach(b => { (byDoc[b.d.label] = byDoc[b.d.label] || new Set()).add(b.label); });
+      ctx.add('warn', 'Penulisan', 'Masih ada isian titik-titik yang belum diisi',
+        Object.keys(byDoc).map(k => `${k}: ${Array.from(byDoc[k]).join(', ')}`).join('; ') + '.', blanks.slice(0, 6).map(b => ref(b.d, b.t, b.idx)));
+    }
     // variasi penulisan nama pejabat
     ctx.persons.forEach(p => {
       const variants = U.uniq(Array.from(p.names).map(n => U.norm(n)));
