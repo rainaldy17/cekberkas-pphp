@@ -727,7 +727,7 @@
   }
 
   // ===================== 9. NIP & nama pejabat =====================
-  const NAME_REJECT = /\b(PEMILIK|DIREKTUR|CV|PT|RM|UD|PEJABAT|KEPALA|PENERIMA|SELANJUTNYA|JABATAN|PIHAK|PENGGUNA|ANGGARAN|DINAS|NIP|NAMA|PANGKAT|GOLONGAN|MENGETAHUI|SELAKU|KUASA|BENDAHARA|PEMBUAT|KOMITMEN|PELAKSANA|TEKNIS|KEGIATAN|PEMERIKSA|HASIL|PEKERJAAN|KABUPATEN|KOTA|PROVINSI)\b/i;
+  const NAME_REJECT = /\b(PEMILIK|DIREKTUR|CV|PT|RM|UD|PEJABAT|KEPALA|PENERIMA|SELANJUTNYA|JABATAN|PIHAK|PENGGUNA|ANGGARAN|DINAS|NIP|NAMA|PANGKAT|GOLONGAN|MENGETAHUI|SELAKU|KUASA|BENDAHARA|PEMBUAT|KOMITMEN|PELAKSANA|TEKNIS|KEGIATAN|PEMERIKSA|HASIL|PEKERJAAN|KABUPATEN|KOTA|PROVINSI|MANAGER|MANAJER|GENERAL|DIRECTOR|OWNER|SUPERVISOR|MARKETING|SALES|HOTEL|ADMINISTRASI)\b/i;
 
   function nameKey(name) {
     let n = U.norm(name).replace(/^(H|HJ|DR|DRS|IR|PROF|KH|R|RA|DRA)\.?\s+/i, '').replace(/^(H|HJ)\.\s*/i, '');
@@ -745,8 +745,10 @@
       while ((m = re.exec(t))) {
         const nip = m[1].replace(/\s/g, '');
         if (nip.length < 17 || nip.length > 20) continue;
-        // cari nama sebelum NIP
-        const before = t.slice(0, m.index);
+        // cari nama sebelum NIP — hanya di kolom yang sama (tanda tangan dua kolom di PDF)
+        const sgN = l.segs && l.segs.find(g => m.index >= g.c0 && m.index < g.c1);
+        const off = sgN ? sgN.c0 : 0;
+        const before = t.slice(off, m.index);
         let segs = before.split(/\s*(?:\||\s\/\s|\t+| {3,}|\n)\s*/).map(s => s.replace(/\bNIP\.?\s*:?/i, '').replace(/^[\s/:|.]+|[\s/:|]+$/g, '').trim()).filter(Boolean);
         let name = null;
         for (let k = segs.length - 1; k >= 0 && k >= segs.length - 3; k--) {
@@ -776,7 +778,7 @@
         const key = nameKey(name);
         if (!key) continue;
         (persons[key] = persons[key] || { key, names: new Set(), nips: {}, occ: [] });
-        persons[key].occ.push({ d, li, nameIdx: before.lastIndexOf(name.split(/\s+/)[0]), nipIdx: m.index, nipEnd: m.index + m[0].length, nip });
+        persons[key].occ.push({ d, li, nameIdx: before.lastIndexOf(name.split(/\s+/)[0]) >= 0 ? off + before.lastIndexOf(name.split(/\s+/)[0]) : -1, nipIdx: m.index, nipEnd: m.index + m[0].length, nip });
         persons[key].names.add(U.norm(name).replace(/\s+,/g, ','));
         (persons[key].nips[nip] = persons[key].nips[nip] || []).push(ref(d, t, m.index));
       }
@@ -1007,6 +1009,14 @@
         let r;
         while ((r = rm.exec(t))) {
           const mon = U.ROMAWI.indexOf(r[1]);
+          // tahun nomor jauh dari tahun berkas → hampir pasti sisa nomor lama dari template
+          const yDoc = d.date ? d.date.getUTCFullYear() : (ctx.facts.periode ? ctx.facts.periode.e.getUTCFullYear() : null);
+          if (yDoc && +r[2] !== yDoc && +r[2] !== yDoc - 1) {
+            const full = (t.slice(0, r.index).match(/[A-Za-z0-9.\-\/]*$/) || [''])[0] + r[0];
+            ctx.add('warn', 'Nomor Surat', 'Nomor surat memakai tahun lain (sisa nomor lama?)',
+              `Tertulis "${full.trim()}" di ${d.label}, padahal berkas tahun ${yDoc}. Kemungkinan sisa nomor dari template lama. Bila di halaman tidak terlihat, tulisannya tersembunyi (mis. berwarna putih) tetapi tetap terbaca komputer dan ikut tersalin. Hapus atau ganti nomornya.`, [ref(d, t, r.index)]);
+            continue;
+          }
           let expect;
           if (d.date) expect = d.date.getUTCMonth() + 1;
           else {
@@ -1265,7 +1275,15 @@
       const best = words.find(o => o !== w && freq[o] >= 3 && freq[o] >= freq[w] * 1.5 && Math.abs(o.length - w.length) === 1 && U.lev(o, w) === 1 && !(o.startsWith(w) || w.startsWith(o)) && !(o.endsWith(w) || w.endsWith(o)));
       if (best) typos.push(`"${w}" → "${best}"`);
     });
-    if (typos.length) ctx.add('info', 'Penulisan', 'Kemungkinan salah ketik', typos.slice(0, 15).join(', '));
+    // salah ketik yang sering muncul di berkas dinas
+    const KNOWN = [[/\bprosentas[ei]\b|\bpresentasi(?=\s+sebesar)/gi, 'persentase'], [/\bpemerintahahan\b/gi, 'Pemerintahan'], [/\bperkantotan\b/gi, 'Perkantoran'],
+      [/\bbertandatangan\b/gi, 'bertanda tangan'], [/\bkwitansi\b/gi, 'kuitansi'], [/\bijin\b/gi, 'izin'], [/\bnopember\b/gi, 'November'], [/\bpebruari\b/gi, 'Februari'], [/\bpengesyahan\b/gi, 'pengesahan']];
+    const kref = [];
+    KNOWN.forEach(([re, fix]) => ctx.docs.forEach(d => d.lines.forEach(l => {
+      re.lastIndex = 0; const m = re.exec(l.text);
+      if (m) { const k = `"${m[0]}" → "${fix}"`; if (!typos.includes(k)) typos.push(k); if (kref.length < 6) kref.push(ref(d, l.text, m.index)); }
+    })));
+    if (typos.length) ctx.add('info', 'Penulisan', 'Kemungkinan salah ketik', typos.slice(0, 15).join(', '), kref);
     // kata tanpa spasi
     const glued = [];
     ctx.docs.forEach(d => (d.text.match(/\b[a-z]{4,}[A-Z][a-z]{3,}\b/g) || []).forEach(w => glued.push(w)));
